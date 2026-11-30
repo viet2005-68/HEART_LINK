@@ -29,7 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Integration tests use only the disposable PostgreSQL instance in test profile. */
 @ActiveProfiles("test")
-@SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=create-drop")
+@SpringBootTest
 class Phase1ApiIT {
     @Autowired WebApplicationContext context;
     @Autowired JwtAuthFilter filter;
