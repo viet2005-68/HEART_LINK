@@ -25,7 +25,9 @@ public class RecommendationService {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "USER_NOT_FOUND", "User does not exist");
         }
         var profiles = userRepository.findRecommendations(userId, PageRequest.of(0, limit))
-                .stream().map(RecommendationResponse.Profile::from).toList();
+                .stream()
+                .map(p -> new RecommendationResponse.Profile(p.getId(), p.getName(), p.getBio()))
+                .toList();
         return new RecommendationResponse(profiles);
     }
 }

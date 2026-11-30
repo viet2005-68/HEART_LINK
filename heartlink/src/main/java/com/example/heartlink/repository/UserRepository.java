@@ -12,18 +12,37 @@ import java.util.List;
 import java.util.Optional;
 
 public interface UserRepository extends JpaRepository<User, Long> {
+
+    /**
+     * Narrow read projection for recommendation cards so queries never fetch
+     * email, password_hash, or created_at from users.
+     */
+    interface RecommendationProjection {
+        Long getId();
+
+        String getName();
+
+        String getBio();
+
+        static RecommendationProjection of(Long id, String name, String bio) {
+            record Value(Long getId, String getName, String getBio) implements RecommendationProjection {
+            }
+            return new Value(id, name, bio);
+        }
+    }
+
     Optional<User> findByEmail(String email);
 
     boolean existsByEmail(String email);
 
     @Query("""
-            select u from User u
+            select u.id as id, u.name as name, u.bio as bio from User u
             where u.id <> :userId
-              and not exists (select s.id from Swipe s
+              and not exists (select 1 from Swipe s
                               where s.swiper.id = :userId and s.target.id = u.id)
             order by u.id
             """)
-    List<User> findRecommendations(@Param("userId") Long userId, Pageable pageable);
+    List<RecommendationProjection> findRecommendations(@Param("userId") Long userId, Pageable pageable);
 
     /** Call in ascending ID order inside the swipe transaction. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
