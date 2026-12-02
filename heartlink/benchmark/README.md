@@ -79,3 +79,14 @@ measured, and preserve the generated results directory and `env.json`.
 To verify one deterministic replay after the full run, set for example
 `HL_REF=<commit> HL_REPLAY_CASE=S4_zipf` and preserve the generated
 `raw_S4_zipf_*_replay.csv.gz` plus `replay_summary.csv`.
+
+## T12 cursor-resume client (`recommendation_resume_client.py`)
+
+`benchmark/recommendation_resume_client.py` demonstrates session resumption for
+`GET /api/v1/recommendations?limit=<L>&cursor=<token>` while keeping unswiped
+`pending` IDs alongside `next_cursor` (never using `MAX(target_id)` as a
+checkpoint) and reporting `cold_start` latency separately from `resume` latency:
+
+```bash
+python benchmark/recommendation_resume_client.py --self-test
+```
