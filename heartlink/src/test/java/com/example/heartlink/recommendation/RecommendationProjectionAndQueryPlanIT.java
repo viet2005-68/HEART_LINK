@@ -154,9 +154,9 @@ class RecommendationProjectionAndQueryPlanIT {
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
 
-        // Verify JSON DTO keys strictly equal {id, name, bio}
+        // Verify JSON DTO keys strictly equal {items, next_cursor} and profile keys equal {id, name, bio}
         JsonNode root = objectMapper.readTree(responseBody);
-        assertThat( iterableNames(root.propertyNames()) ).containsExactly("items");
+        assertThat(iterableNames(root.propertyNames())).containsExactlyInAnyOrder("items", "next_cursor");
         for (JsonNode item : root.get("items")) {
             assertThat(iterableNames(item.propertyNames()))
                     .containsExactlyInAnyOrder("id", "name", "bio")
