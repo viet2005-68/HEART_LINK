@@ -104,21 +104,26 @@ paths:
     get:
       tags: [Recommendations]
       summary: List profiles not swiped by the current user
+      description: >-
+        Ordered by ascending user ID, excluding self and profiles already swiped (like or pass) by the caller
+        while keeping incoming likes. Omit cursor on cold-start requests to preserve legacy behavior.
+        Pass next_cursor as cursor to resume strictly after the previous page; next_cursor is null on the final page.
+        Clients that swipe only part of a fetched page must persist remaining pending IDs alongside next_cursor
+        instead of using MAX(target_id) as a checkpoint.
       parameters:
         - in: query
           name: limit
           schema: { type: integer, default: 20, minimum: 1, maximum: 50 }
+        - in: query
+          name: cursor
+          description: Opaque versioned cursor returned as next_cursor by the previous page
+          schema: { type: string, nullable: true }
       responses:
         '200':
-          description: Candidate profiles
+          description: Candidate profiles and next page cursor
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  items:
-                    type: array
-                    items: { $ref: '#/components/schemas/Profile' }
+              schema: { $ref: '#/components/schemas/RecommendationPage' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/swipes:
@@ -305,6 +310,16 @@ components:
         id: { type: integer, format: int64 }
         name: { type: string }
         bio: { type: string, nullable: true }
+    RecommendationPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Profile' }
+        next_cursor:
+          type: string
+          nullable: true
     MatchPage:
       type: object
       properties:

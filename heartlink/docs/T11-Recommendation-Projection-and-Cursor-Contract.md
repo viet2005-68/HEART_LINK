@@ -1,35 +1,20 @@
-# T11 — Projection Gợi Ý, Query-Plan Ban Đầu & Hợp Đồng Cursor
+# T11 & T12 — Projection Gợi Ý, Query-Plan & Cursor Seek API
 
-- **Task:** T11 — Projection gợi ý và query-plan ban đầu
-- **Base revision:** `692e38b` (`main`)
+- **Tasks:** T11 (Projection & Query-Plan ban đầu) + T12 (Cursor seek API & Resume client)
 - **Môi trường đo plan:** Local Docker (`postgres:16-alpine` — PostgreSQL `16.16`, 25.000 `users`, sau `VACUUM ANALYZE`)
-- **Nhãn tái lập (theo hợp đồng T02 `benchmark/README.md`):** **Local query-plan probe** — dùng để xác minh cây thực thi (`Merge Anti Join`, `Index Cond`) và số trang bộ đệm (`Shared Hit Blocks`), **không** so ngang trực tiếp CPU/latency máy local với kết quả trên Kaggle.
+- **Nhãn tái lập (theo hợp đồng T02 `benchmark/README.md`):** **Local query-plan & resume probe** — dùng để xác minh cây thực thi (`Merge Anti Join`, `Index Cond`), số trang bộ đệm (`Shared Hit Blocks`) và tách biệt chi phí cold-start so với resume; **không** trộn hay so ngang trực tiếp CPU/latency máy local với số liệu trên Kaggle.
 
 ---
 
-## 1. Thay Đổi Projection & Xác Minh SQL
+## 1. Projection `id / name / bio` & Anti-Join
 
-- `UserRepository.findRecommendations` chuyển từ nạp thực thể đầy đủ `List<User>` sang projection giao diện hẹp `List<UserRepository.RecommendationProjection>` chỉ gồm `id`, `name`, `bio`, giữ nguyên điều kiện loại chính mình (`u.id <> :userId`), anti-join (`not exists` trên `swipes`) và thứ tự `order by u.id`.
-- Câu SQL thực tế Hibernate sinh ra (kiểm chứng tự động bằng `StatementInspector` trong `RecommendationProjectionAndQueryPlanIT`):
-  ```sql
-  select u1_0.id, u1_0.name, u1_0.bio
-  from users u1_0
-  where u1_0.id <> ?
-    and not exists (
-        select 1 from swipes s1_0
-        where s1_0.swiper_id = ? and s1_0.target_id = u1_0.id
-    )
-  order by u1_0.id
-  fetch first ? rows only
-  ```
-- **Không đọc/trả dữ liệu thừa:** Không đọc `email`, `password_hash`, `created_at` từ PostgreSQL; không giữ trạng thái entity `User` trong Persistence Context; JSON trả về từ `GET /api/v1/recommendations` chỉ chứa `{ id, name, bio }`.
-- **Không tạo index trùng lặp:** Bảng `swipes` giữ nguyên đúng 2 index `swipes_pkey (id)` và `uq_swipe_pair (swiper_id, target_id)`.
+- `UserRepository.findRecommendations` và `UserRepository.findRecommendationsAfter` trả về `List<UserRepository.RecommendationProjection>` chỉ gồm `id`, `name`, `bio`.
+- Không đọc `email`, `password_hash`, `created_at` từ PostgreSQL; không giữ snapshot entity `User` trong Persistence Context; JSON từng phần tử chỉ chứa `{ id, name, bio }`.
+- Bảng `swipes` giữ nguyên đúng 2 index `swipes_pkey (id)` và `uq_swipe_pair (swiper_id, target_id)` (không tạo index trùng lặp).
 
 ---
 
-## 2. Kết Quả `EXPLAIN (ANALYZE, BUFFERS)` Đầu Tiên (`25.000` Users, `LIMIT 20`)
-
-Dữ liệu JSON gốc được sinh tự động tại `target/t11-explain-recommendations.json` khi chạy `./mvnw -B verify`.
+## 2. Kết Quả `EXPLAIN (ANALYZE, BUFFERS)` (`25.000` Users, `LIMIT 20`)
 
 | Kịch bản | Lịch sử swipe `H` | Điều kiện cursor | Kế hoạch thực thi PostgreSQL 16.16 | Rows quét `users` | Rows quét `uq_swipe_pair` | `Shared Hit Blocks` | `Execution Time` (local) |
 |---|---:|---|---|---:|---:|---:|---:|
@@ -40,56 +25,54 @@ Dữ liệu JSON gốc được sinh tự động tại `target/t11-explain-reco
 | `resume_naive_after_20004` | `20.000` (liên tục `5..20004`) | `u.id > 20004` | `Limit` → `Merge Anti Join` (`users_pkey` cond `id > 20004` + `uq_swipe_pair` cond `swiper_id = 4`) | 20 | **20.000** | **83** (`4 + 79`) | `6.229 ms` |
 | `resume_sargable_after_20004` | `20.000` (liên tục `5..20004`) | `u.id > 20004` và `s.target_id > 20004` | `Limit` → `Merge Anti Join` (`users_pkey` cond `id > 20004` + `uq_swipe_pair` cond `swiper_id = 4 AND target_id > 20004`) | 20 | **0** | **6** (`4 + 2`) | `0.164 ms` |
 
-### Nhận xét từ Query Plan
-1. **Chưa tuyên bố cold-start nhanh hơn:** Khi người dùng đã quẹt dải liên tục ở đầu bảng (`cold_contiguous_H20000`), truy vấn không có cursor vẫn phải duyệt qua `20.020` dòng trên `users_pkey` (`551` blocks) và `20.000` mục trên `uq_swipe_pair` (`79` blocks) mới lấy đủ 20 hồ sơ chưa quẹt (`O(H_prefix)`).
-2. **Yêu cầu đẩy cận dưới vào `NOT EXISTS` cho truy vấn Resume:** Bộ tối ưu của PostgreSQL 16 khi chọn `Merge Anti Join` không tự động lan truyền `u.id > :afterId` sang cột `s.target_id` bên trong `NOT EXISTS`. Bổ sung điều kiện tương đương logic `AND s.target_id > :afterId` giúp `Index Only Scan` trên `uq_swipe_pair (swiper_id, target_id)` nhảy thẳng tới vùng `(swiper_id = :userId, target_id > :afterId)`, hạ số block đọc từ `83` xuống **6 blocks** (`0.164 ms`) mà không cần thêm index mới.
+### Báo riêng lợi ích Resume và giới hạn Cold-Start
+1. **Lợi ích khi Resume (`cursor` hợp lệ từ phiên trước):** Nhờ đồng thời seek `u.id > :afterId` trên `users_pkey` và `s.target_id > :afterId` trên `uq_swipe_pair(swiper_id, target_id)`, truy vấn trang kế tiếp ở `H = 20.000` chỉ đọc **6 blocks (`0.164 ms`)** thay vì **630 blocks (`9.337 ms`)** (giảm **105x** số block đọc).
+2. **Giới hạn Cold-Start (`cursor` bỏ trống):** Khi mở phiên mới hoàn toàn không có `cursor`, server không được phép suy đoán mốc từ `MAX(target_id)` (vì nếu lịch sử swipe thưa hoặc quẹt nhảy cóc một ID lớn sẽ làm mất vĩnh viễn toàn bộ ứng viên chưa quẹt nằm trước `MAX(target_id)`). Do đó cold-start vẫn duyệt từ đầu dãy ID theo chi phí `O(H_prefix)`.
 
 ---
 
-## 3. Hợp Đồng Cursor Schema Đã Chốt (Dành Cho Task Triển Khai Cursor)
+## 3. Hợp Đồng Cursor Seek API Đã Triển Khai (T12)
 
-### 3.1. Tham số Request & Cấu trúc Response
-- **Request:** `GET /api/v1/recommendations?limit=20&cursor=<after_id>`
-  - `limit`: `1..50`, mặc định `20` (`400 INVALID_LIMIT` nếu ngoài khoảng).
-  - `cursor` *(tùy chọn)*: `Long` nguyên dương (`> 0`), là `id` của hồ sơ cuối cùng ở trang trước. Nếu `cursor <= 0` hoặc sai kiểu → trả `400 VALIDATION_ERROR`.
-- **Response (tương thích ngược với Phase 1):**
-  ```json
-  {
-    "items": [
-      { "id": 20005, "name": "User 20005", "bio": "..." }
-    ],
-    "next_cursor": 20024
-  }
-  ```
-  - Đọc `limit + 1` dòng từ DB: nếu nhận `> limit` dòng thì trả `limit` dòng đầu và đặt `next_cursor = items.getLast().id()`; nếu nhận `<= limit` dòng (hết danh sách) thì đặt `next_cursor = null`.
+### 3.1. Request, Cursor Format & Validation
+- **Endpoint:** `GET /api/v1/recommendations?limit=20&cursor=<opaque_token>`
+  - Không truyền `cursor`: giữ nguyên hành vi cũ (cold-start từ đầu theo `u.id ASC`).
+  - `limit`: `1..50`, mặc định `20`; ngoài khoảng trả `400 INVALID_LIMIT`.
+  - `cursor`: chuỗi opaque Base64URL không padding mã hóa cấu trúc có phiên bản và phạm vi:
+    ```text
+    Base64URL_NoPadding("v1:rec:<userId>:<afterId>")
+    ```
+  - **Validation nghiêm ngặt (`400 INVALID_CURSOR`):** Từ chối chuỗi rỗng, quá `128` ký tự, chứa padding `=` hoặc ký tự không chuẩn Base64URL, không canonical round-trip, sai phiên bản (`!= v1`), sai phạm vi (`!= rec`, ví dụ truyền nhầm cursor của `/api/v1/notifications`), khác `userId` trong JWT, hoặc `afterId < 1`.
 
-### 3.2. Hợp đồng Truy vấn Cold / Resume
-- **Cold-start (`cursor == null`):**
-  ```sql
-  SELECT u.id AS id, u.name AS name, u.bio AS bio
-  FROM users u
-  WHERE u.id <> :userId
-    AND NOT EXISTS (
-        SELECT 1 FROM swipes s
-        WHERE s.swiper_id = :userId
-          AND s.target_id = u.id
-    )
-  ORDER BY u.id
+### 3.2. Response & Quy tắc Trang Cuối
+```json
+{
+  "items": [
+    { "id": 20005, "name": "User 20005", "bio": "..." }
+  ],
+  "next_cursor": "djE6cmVjOjQ6MjAwMjQ"
+}
+```
+- Service đọc lookahead `limit + 1` dòng (`PageRequest.of(0, limit + 1)`):
+  - Nếu trả về `> limit` dòng: cắt `limit` phần tử đầu cho `items`, cấp `next_cursor = encode(userId, items.getLast().id())`.
+  - Nếu trả về `<= limit` dòng (kể cả khi số dòng còn lại vừa khít `limit`): đặt `next_cursor = null` ngay ở trang cuối, không cần gọi thêm một trang rỗng.
+
+### 3.3. Client Resume Mẫu & Bảo Toàn Pending IDs
+- Script mẫu: `benchmark/recommendation_resume_client.py`
+- Khi client tải một trang 20 hồ sơ nhưng người dùng mới quẹt 5 hồ sơ rồi đóng phiên, `next_cursor` của server đang trỏ sau phần tử thứ 20. Do đó client **bắt buộc lưu cặp `{ pending, next_cursor }`**:
+  - Lần mở lại tiếp theo rút hết 15 hồ sơ trong `pending` trước, rồi mới gọi `GET /api/v1/recommendations?limit=20&cursor=<next_cursor>`.
+  - Tuyệt đối không lấy `MAX(target_id)` làm checkpoint.
+- Lệnh tự kiểm chứng offline:
+  ```bash
+  python benchmark/recommendation_resume_client.py --self-test
   ```
-- **Resume (`cursor != null`):**
-  ```sql
-  SELECT u.id AS id, u.name AS name, u.bio AS bio
-  FROM users u
-  WHERE u.id > :cursor
-    AND u.id <> :userId
-    AND NOT EXISTS (
-        SELECT 1 FROM swipes s
-        WHERE s.swiper_id = :userId
-          AND s.target_id = u.id
-          AND s.target_id > :cursor
-    )
-  ORDER BY u.id
+- Lệnh chạy tiếp tục phiên với server thật:
+  ```bash
+  python benchmark/recommendation_resume_client.py \
+    --base-url http://localhost:8080 \
+    --token "<ACCESS_TOKEN>" \
+    --user-id 1 \
+    --state-file /tmp/reco_state_u1.json \
+    --page-size 20 \
+    --consume 5 \
+    --swipe-action like
   ```
-- **Bất biến nghiệp vụ được bảo toàn:**
-  - Luôn giữ `NOT EXISTS` trong cả nhánh Resume để chống gợi ý trùng khi client gửi lại `cursor` cũ hoặc vừa quẹt trên phiên song song.
-  - Luôn giữ `u.id <> :userId` và giữ nguyên hành vi hiển thị incoming likes (`s.swiper_id = :userId`).
