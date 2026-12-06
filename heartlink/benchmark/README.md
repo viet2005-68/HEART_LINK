@@ -90,3 +90,21 @@ checkpoint) and reporting `cold_start` latency separately from `resume` latency:
 ```bash
 python benchmark/recommendation_resume_client.py --self-test
 ```
+
+## T19 cold vs. resume query-plan matrix (`recommendation_query_plan_matrix.py`)
+
+`benchmark/recommendation_query_plan_matrix.py` builds an isolated 30,000-user
+snapshot from Flyway `V1` + `V2` migrations and collects repeated `EXPLAIN
+(ANALYZE, BUFFERS, FORMAT JSON)` plans across `cold`, `resume`, and
+`resume_deep_sparse` modes, `H in {0, 1000, 5000, 20000}`, and `{contiguous,
+sparse}` swipe histories for five candidate SQL formulations while asserting
+100% ordered `(id, name, bio)` result-set parity:
+
+```bash
+docker compose -f docker-compose.test.yml up -d --wait
+python benchmark/recommendation_query_plan_matrix.py --save-committed-artifacts
+```
+
+Raw per-repetition measurements and full JSON plans are written to
+`target/t19-query-plan-matrix/`, while the reproducible summary matrix and
+highlighted plans are stored in `benchmark/plans/`.
