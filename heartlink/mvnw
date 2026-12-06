@@ -191,16 +191,40 @@ case "${MVNW_PASSWORD:+has-password}" in
 has-password) [ -n "${MVNW_USERNAME-}" ] || MVNW_USERNAME='' MVNW_PASSWORD='' ;;
 esac
 
-if [ -z "${MVNW_USERNAME-}" ] && command -v wget >/dev/null; then
-  verbose "Found wget ... using wget"
-  wget ${__MVNW_QUIET_WGET:+"$__MVNW_QUIET_WGET"} "$distributionUrl" -O "$TMP_DOWNLOAD_DIR/$distributionUrlName" || die "wget: Failed to fetch $distributionUrl"
-elif [ -z "${MVNW_USERNAME-}" ] && command -v curl >/dev/null; then
-  verbose "Found curl ... using curl"
-  curl ${__MVNW_QUIET_CURL:+"$__MVNW_QUIET_CURL"} -f -L -o "$TMP_DOWNLOAD_DIR/$distributionUrlName" "$distributionUrl" || die "curl: Failed to fetch $distributionUrl"
+download_distribution() {
+  url="$1"
+  dest="$2"
+  for attempt in 1 2 3; do
+    if [ -z "${MVNW_USERNAME-}" ] && command -v curl >/dev/null; then
+      verbose "Attempting download with curl (try $attempt): $url"
+      if curl ${__MVNW_QUIET_CURL:+"$__MVNW_QUIET_CURL"} -4 -f -L --connect-timeout 15 -A "Apache-Maven-Wrapper/3.3.4" -o "$dest" "$url" \
+        || curl ${__MVNW_QUIET_CURL:+"$__MVNW_QUIET_CURL"} -f -L --connect-timeout 15 -A "Apache-Maven-Wrapper/3.3.4" -o "$dest" "$url"; then
+        [ -s "$dest" ] && return 0
+      fi
+    fi
+    if [ -z "${MVNW_USERNAME-}" ] && command -v wget >/dev/null; then
+      verbose "Attempting download with wget (try $attempt): $url"
+      if wget ${__MVNW_QUIET_WGET:+"$__MVNW_QUIET_WGET"} -U "Apache-Maven-Wrapper/3.3.4" -O "$dest" "$url"; then
+        [ -s "$dest" ] && return 0
+      fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+targetZip="$TMP_DOWNLOAD_DIR/$distributionUrlName"
+mirrorRepo1Url=$(printf "%s" "$distributionUrl" | sed 's|https://repo.maven.apache.org/maven2/|https://repo1.maven.org/maven2/|')
+mavenVer=$(printf "%s" "$distributionUrlNameMain" | sed 's|^apache-maven-||')
+apacheArchiveUrl="https://archive.apache.org/dist/maven/maven-3/${mavenVer}/binaries/${distributionUrlName}"
+
+if download_distribution "$distributionUrl" "$targetZip" \
+  || { [ "$mirrorRepo1Url" != "$distributionUrl" ] && download_distribution "$mirrorRepo1Url" "$targetZip"; } \
+  || download_distribution "$apacheArchiveUrl" "$targetZip"; then
+  :
 elif set_java_home; then
   verbose "Falling back to use Java to download"
   javaSource="$TMP_DOWNLOAD_DIR/Downloader.java"
-  targetZip="$TMP_DOWNLOAD_DIR/$distributionUrlName"
   cat >"$javaSource" <<-END
 	public class Downloader extends java.net.Authenticator
 	{
@@ -219,7 +243,15 @@ elif set_java_home; then
   verbose " - Compiling Downloader.java ..."
   "$(native_path "$JAVACCMD")" "$(native_path "$javaSource")" || die "Failed to compile Downloader.java"
   verbose " - Running Downloader.java ..."
-  "$(native_path "$JAVACMD")" -cp "$(native_path "$TMP_DOWNLOAD_DIR")" Downloader "$distributionUrl" "$(native_path "$targetZip")"
+  "$(native_path "$JAVACMD")" -cp "$(native_path "$TMP_DOWNLOAD_DIR")" Downloader "$distributionUrl" "$(native_path "$targetZip")" \
+    || "$(native_path "$JAVACMD")" -cp "$(native_path "$TMP_DOWNLOAD_DIR")" Downloader "$apacheArchiveUrl" "$(native_path "$targetZip")" \
+    || { command -v mvn >/dev/null && exec mvn "$@"; } \
+    || die "Failed to download Maven distribution from primary and mirror URLs"
+elif command -v mvn >/dev/null; then
+  verbose "All wrapper downloads failed; falling back to pre-installed system mvn"
+  exec mvn "$@"
+else
+  die "Failed to fetch $distributionUrl and all fallback mirrors"
 fi
 
 # If specified, validate the SHA-256 sum of the Maven distribution zip file
