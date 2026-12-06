@@ -28,6 +28,12 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+          cache-dependency-path: heartlink/pom.xml
+      - name: Cache Maven Wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: ${{ runner.os }}-maven-wrapper-${{ hashFiles('heartlink/.mvn/wrapper/maven-wrapper.properties') }}
       - name: Run unit and integration tests
         working-directory: heartlink
         run: ./mvnw -B verify
