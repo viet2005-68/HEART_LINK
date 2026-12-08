@@ -1,39 +1,34 @@
 # T10 — Swipe concurrency và rollback
 
 - WBS owner: Pháp; task làm trên nhánh `test/t10-swipe-concurrency-invariants`.
-- Base: `main` tại `a1bc1e1a5f21b73f2e393b49266c83c3a840bdd6`.
-- Scope chỉ bổ sung PostgreSQL integration tests và report; không đổi production service.
+- Nghiệm thu trên nhánh T10 sau khi tích hợp `main` tại `faf6846`, gồm T09 tại `a3a4ff0`.
+- Phạm vi gồm PostgreSQL integration tests và báo cáo.
 
-## Xác minh source trước khi làm
+## Các invariant được kiểm tra
 
-`main` đã có concurrency tests cho reciprocal likes (một match, hai notification), duplicate swipe (201/409), lỗi insert match rollback và lỗi notification rollback. `SwipeService` vẫn khóa hai user row theo ID tăng dần bằng `UserRepository.findByIdForUpdate`; chưa có `PairLockRepository`/advisory transaction lock.
+- Like hai chiều tạo đúng một match. Với hai cặp độc lập hoặc hai cặp có chung người dùng, mỗi cặp có một match và một thông báo cho mỗi thành viên.
+- Hai request `like` và `pass` cùng hướng chạy đồng thời trả `201` và `409 ALREADY_SWIPED`. Action lưu trong PostgreSQL đúng với request trả `201`.
+- Lỗi ghi match hoặc thông báo rollback lượt swipe mới. Sau khi bỏ constraint gây lỗi, truy vấn `pg_locks` xác nhận khóa đã được giải phóng và retry tạo đúng một match với hai thông báo.
+- Khi A–B giữ khóa, A–C vẫn ghi được và B–A trả `503 SWIPE_LOCK_TIMEOUT`. Sau rollback, B–A thử lại thành công.
+- Unit test của T09 kiểm tra mã khóa ổn định và ID 64 bit. `PairLockCollisionIT` buộc hai cặp dùng cùng mã khóa tại bước tính key để tái hiện va chạm trên PostgreSQL. Cặp chờ timeout, sau đó chạy lại thành công và tạo một match riêng. Fixture mô phỏng va chạm; xác suất va chạm tự nhiên của SHA-256 rút gọn nằm ngoài phép đo.
 
-Bổ sung vào `src/test/java/com/example/heartlink/Phase1ApiIT.java`:
+## Bằng chứng trước T09
 
-- Hai cặp độc lập chạy đồng thời: mỗi cặp đúng một match; tổng bốn swipe và bốn notification.
-- Hai cặp cùng một user trung tâm chạy đồng thời: mỗi cạnh tạo đúng một match; tổng bốn swipe và bốn notification.
-- Các test hiện hữu tiếp tục kiểm tra chiều reciprocal, duplicate, match/notification fault và rollback.
+Ba lượt `Phase1ApiIT` ban đầu tại `a1bc1e1` đạt 12 test mỗi lượt với PostgreSQL 17.4. Các lượt đó dùng phiên bản khóa dòng user của Phase 1 và được giữ làm mốc đối chiếu.
 
-## Kiểm thử đã chạy
+## Nghiệm thu sau T09
 
-Tạo PostgreSQL 17.4 disposable riêng tại `target/t10-postgres-data`, listen trên `127.0.0.1:55432`; tạo database test `heartlink_test`. Sau ba lượt test, cluster đã được dừng. Docker engine không khả dụng.
-
-Đã chạy ba lượt:
+Chạy trên PostgreSQL 16.8 test riêng tại `127.0.0.1:55432` và JDK 23 (biên dịch cho Java 21). Dừng PostgreSQL test sau lượt cuối.
 
 ```powershell
-mvn -B '-Dit.test=Phase1ApiIT' failsafe:integration-test failsafe:verify
+.\mvnw.cmd -B verify
+.\mvnw.cmd -B '-Dit.test=Phase1ApiIT,PairLockCollisionIT' failsafe:integration-test failsafe:verify
 ```
 
-Mỗi lượt: **12 tests, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS**. Đọc lại SQL counts sau mỗi kịch bản concurrency; các assertion về swipe/match/notification đạt. Timeout mỗi future là 15 giây; barrier chờ tối đa 5 giây.
+| Lượt chạy | Kết quả | Log local |
+|---|---|---|
+| Full `verify` | 46 unit + 36 integration test đạt | `target/t10-pair-lock-verify.log` |
+| Chạy lặp lần 2 | 16 integration test đạt | `target/t10-pair-lock-run-2.log` |
+| Chạy lặp lần 3 | 16 integration test đạt | `target/t10-pair-lock-run-3.log` |
 
-## Phụ thuộc và phần cần xác nhận sau
-
-T10 phụ thuộc T09. Vì nhánh được yêu cầu tạo từ `main`, mà `main` hiện chưa có T09, các lượt trên chỉ chứng minh invariants với row-lock implementation đang có. Chúng chưa kiểm tra canonical advisory-lock key, key collision, timeout của advisory lock hoặc khác biệt concurrency khi triển khai PairLockRepository.
-
-Sau khi T09 được tích hợp, cần chạy lại `Phase1ApiIT` trên nhánh có pair lock, bổ sung assertion/fixture trực tiếp cho cùng key A–B/B–A, shared user và cặp độc lập, rồi đối chiếu số liệu DB. T10 hiện bàn giao suite regression có thể tích hợp, không tuyên bố pair lock T09 đã được nghiệm thu.
-
-## Artifact
-
-- `src/test/java/com/example/heartlink/Phase1ApiIT.java`
-- Báo cáo này
-- Log: `target/t10-integration.log`, `target/t10-integration-run-2.log`, `target/t10-integration-run-3.log` (local, không commit)
+Cả ba lượt đều `BUILD SUCCESS`, với 0 test lỗi, thất bại hoặc bị bỏ qua. `Phase1ApiIT.java` đối chiếu invariant trên dữ liệu thực bằng SQL; `PairLockCollisionIT.java` kiểm tra hai cặp dùng chung mã khóa trong fixture.
