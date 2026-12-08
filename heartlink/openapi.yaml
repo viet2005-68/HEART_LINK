@@ -166,6 +166,40 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/users/me:
+    get:
+      tags: [Users]
+      summary: Get the authenticated user's own profile
+      responses:
+        '200':
+          description: Own profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfile' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Users]
+      summary: Update the authenticated user's own profile
+      description: Only supplied fields are updated; set bio to null to clear it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 100 }
+                bio: { type: string, nullable: true, maxLength: 500 }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/matches:
     get:
       tags: [Matches]
@@ -309,6 +343,15 @@ components:
         token_type: { type: string, example: bearer }
         expires_in: { type: integer, format: int64, example: 3600 }
         refresh_token: { type: string }
+    UserProfile:
+      type: object
+      required: [id, email, name, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        email: { type: string, format: email }
+        name: { type: string }
+        bio: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
     Profile:
       type: object
       properties:
@@ -336,7 +379,7 @@ components:
               id: { type: integer, format: int64 }
               user: { $ref: '#/components/schemas/Profile' }
               status: { type: string, enum: [ACTIVE] }
-              createdAt: { type: string, format: date-time }
+              created_at: { type: string, format: date-time }
         limit: { type: integer }
         offset: { type: integer, format: int64 }
         total: { type: integer, format: int64 }

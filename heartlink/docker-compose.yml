@@ -3,16 +3,14 @@ name: heartlink
 services:
   postgres:
     image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: heartlink
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: 123456
+    env_file:
+      - .env
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d heartlink"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -20,13 +18,16 @@ services:
 
   app:
     build: .
+    env_file:
+      - .env
     depends_on:
       postgres:
         condition: service_healthy
     ports:
       - "8082:8080"
     environment:
-      SPRING_PROFILES_ACTIVE: docker
+      SPRING_PROFILES_ACTIVE: release
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
     restart: unless-stopped
 
 volumes:
