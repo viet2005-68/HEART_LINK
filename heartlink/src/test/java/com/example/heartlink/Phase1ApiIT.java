@@ -237,20 +237,62 @@ class Phase1ApiIT {
     }
 
     @Test
+    void concurrentStarPairsAndIndependentPairsKeepMatchAndNotificationCounts() throws Exception {
+        Long d = user("d");
+        Long e = user("e");
+        var gate = new CyclicBarrier(4);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var abForward = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(b, "like")); });
+            var abReverse = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(b, new SwipeRequest(a, "like")); });
+            var deForward = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(d, new SwipeRequest(e, "like")); });
+            var deReverse = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(e, new SwipeRequest(d, "like")); });
+            for (var future : java.util.List.of(abForward, abReverse, deForward, deReverse)) {
+                future.get(15, TimeUnit.SECONDS);
+            }
+        }
+        assertThat(count("swipes")).isEqualTo(4);
+        assertThat(count("matches")).isEqualTo(2);
+        assertThat(count("notifications")).isEqualTo(4);
+        assertThat(jdbc.queryForObject("select count(*) from matches where user_a_id = ? and user_b_id = ?", Long.class,
+                Math.min(a, b), Math.max(a, b))).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from matches where user_a_id = ? and user_b_id = ?", Long.class,
+                Math.min(d, e), Math.max(d, e))).isEqualTo(1);
+        assertMatchNotifications();
+    }
+
+    @Test
+    void concurrentSwipesAroundSharedStarUserCreateOneMatchPerPair() throws Exception {
+        var gate = new CyclicBarrier(4);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var jobs = java.util.List.of(
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(b, "like")); }),
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(b, new SwipeRequest(a, "like")); }),
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(c, "like")); }),
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(c, new SwipeRequest(a, "like")); }));
+            for (var future : jobs) future.get(15, TimeUnit.SECONDS);
+        }
+        assertThat(count("swipes")).isEqualTo(4);
+        assertThat(count("matches")).isEqualTo(2);
+        assertThat(count("notifications")).isEqualTo(4);
+        assertThat(jdbc.queryForObject("select count(*) from matches where user_a_id = ?", Long.class, a)).isEqualTo(2);
+        assertMatchNotifications();
+    }
+
+    @Test
     void concurrentDuplicateSwipesReturnCreatedAndConflict() throws Exception {
         var gate = new CyclicBarrier(2);
-        java.util.concurrent.Callable<Integer> call = () -> {
-            gate.await(5, TimeUnit.SECONDS);
-            try { swipes.swipe(a, new SwipeRequest(b, "like")); return 201; }
-            catch (ApiException e) { return e.getStatus().value(); }
-        };
         try (var pool = Executors.newFixedThreadPool(2)) {
-            var first = pool.submit(call);
-            var second = pool.submit(call);
-            assertThat(java.util.List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+            var like = pool.submit(() -> submitDuplicate(gate, "like"));
+            var pass = pool.submit(() -> submitDuplicate(gate, "pass"));
+            int likeStatus = like.get(15, TimeUnit.SECONDS);
+            assertThat(java.util.List.of(likeStatus, pass.get(15, TimeUnit.SECONDS)))
                     .containsExactlyInAnyOrder(201, 409);
+            assertThat(jdbc.queryForObject("select action from swipes where swiper_id = ? and target_id = ?",
+                    String.class, a, b)).isEqualTo(likeStatus == 201 ? "LIKE" : "PASS");
         }
         assertThat(count("swipes")).isEqualTo(1);
+        assertThat(count("matches")).isZero();
+        assertThat(count("notifications")).isZero();
     }
 
     @Test
@@ -266,6 +308,7 @@ class Phase1ApiIT {
         } finally {
             jdbc.execute("alter table matches drop constraint test_reject_match");
         }
+        assertFaultRecovery();
     }
 
     @Test
@@ -281,6 +324,7 @@ class Phase1ApiIT {
         } finally {
             jdbc.execute("alter table notifications drop constraint test_reject_notification");
         }
+        assertFaultRecovery();
     }
 
     @Test
@@ -311,14 +355,50 @@ class Phase1ApiIT {
 
         assertThat(count("swipes")).isEqualTo(1);
         assertThat(count("matches")).isZero();
-        assertThat(jdbc.queryForObject("""
-                SELECT count(*) FROM pg_locks
-                WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                """, Long.class)).isZero();
+        assertNoAdvisoryLocks();
         assertThat(swipes.swipe(b, new SwipeRequest(a, "like")).matched()).isFalse();
         assertThat(swipes.swipe(a, new SwipeRequest(b, "like")).matched()).isTrue();
         assertThat(count("matches")).isEqualTo(1);
         assertThat(count("notifications")).isEqualTo(2);
+    }
+
+    private int submitDuplicate(CyclicBarrier gate, String action) throws Exception {
+        gate.await(5, TimeUnit.SECONDS);
+        try {
+            swipes.swipe(a, new SwipeRequest(b, action));
+            return 201;
+        } catch (ApiException exception) {
+            assertThat(exception.getCode()).isEqualTo("ALREADY_SWIPED");
+            return exception.getStatus().value();
+        }
+    }
+
+    private void assertFaultRecovery() {
+        assertNoAdvisoryLocks();
+        assertThat(swipes.swipe(a, new SwipeRequest(b, "like")).matched()).isTrue();
+        assertThat(count("swipes")).isEqualTo(2);
+        assertThat(count("matches")).isEqualTo(1);
+        assertMatchNotifications();
+    }
+
+    private void assertNoAdvisoryLocks() {
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM pg_locks
+                WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                """, Long.class)).isZero();
+    }
+
+    private void assertMatchNotifications() {
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM (
+                    SELECT m.id FROM matches m
+                    LEFT JOIN notifications n ON n.match_id = m.id
+                    GROUP BY m.id, m.user_a_id, m.user_b_id
+                    HAVING count(n.id) <> 2
+                        OR count(n.id) FILTER (WHERE n.user_id = m.user_a_id) <> 1
+                        OR count(n.id) FILTER (WHERE n.user_id = m.user_b_id) <> 1
+                ) AS invalid_matches
+                """, Long.class)).isZero();
     }
 
     private long count(String table) {
