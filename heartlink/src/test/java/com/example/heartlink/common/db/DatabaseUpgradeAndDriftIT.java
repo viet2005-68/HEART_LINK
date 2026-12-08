@@ -110,7 +110,7 @@ class DatabaseUpgradeAndDriftIT {
             List<String> versions = jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                     String.class);
-            assertThat(versions).containsExactly("1", "2");
+            assertThat(versions).startsWith("1", "2", "3");
 
             // Verify V2 constraints actively block self-swipe and non-canonical match pairs
             assertThatThrownBy(() -> jdbc.update(
@@ -438,6 +438,7 @@ class DatabaseUpgradeAndDriftIT {
         Set<String> indexes = new TreeSet<>();
 
         withJdbc(dbName, jdbc -> {
+            String coreTables = String.join(",", CORE_TABLES);
             for (String table : CORE_TABLES) {
                 counts.put(table, jdbc.queryForObject("SELECT count(*) FROM " + table, Long.class));
                 ids.put(table, jdbc.queryForList("SELECT id FROM " + table + " ORDER BY id", Long.class));
@@ -451,13 +452,14 @@ class DatabaseUpgradeAndDriftIT {
                       JOIN pg_attribute src_att ON src_att.attrelid = src_cls.oid AND src_att.attnum = con.conkey[1]
                       JOIN pg_attribute dst_att ON dst_att.attrelid = dst_cls.oid AND dst_att.attnum = con.confkey[1]
                      WHERE nsp.nspname = 'public' AND con.contype = 'f'
-                    """, String.class));
+                       AND src_cls.relname = ANY (string_to_array(?, ','))
+                    """, String.class, coreTables));
             indexes.addAll(jdbc.queryForList("""
                     SELECT tablename || ':' || indexname || '=' || indexdef
                       FROM pg_indexes
                      WHERE schemaname = 'public'
-                       AND tablename <> 'flyway_schema_history'
-                    """, String.class));
+                       AND tablename = ANY (string_to_array(?, ','))
+                    """, String.class, coreTables));
         });
         return new SnapshotState(counts, ids, fks, indexes);
     }

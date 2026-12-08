@@ -20,11 +20,14 @@ public class SwipeService {
     private final UserRepository users;
     private final SwipeRepository swipes;
     private final MatchService matches;
+    private final PairLockRepository pairLocks;
 
-    public SwipeService(UserRepository users, SwipeRepository swipes, MatchService matches) {
+    public SwipeService(UserRepository users, SwipeRepository swipes, MatchService matches,
+                        PairLockRepository pairLocks) {
         this.users = users;
         this.swipes = swipes;
         this.matches = matches;
+        this.pairLocks = pairLocks;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -38,10 +41,10 @@ public class SwipeService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_SWIPE", "Cannot swipe yourself");
         }
 
-        // Serialize swipes involving either user. Ascending order avoids lock-order deadlocks.
-        // READ_COMMITTED lets the reverse-like query see the transaction that just released the lock.
-        User first = lockUser(Math.min(userId, targetId), userId);
-        User second = lockUser(Math.max(userId, targetId), userId);
+        // READ_COMMITTED lets the reverse-like query see the swipe that just released the pair lock.
+        pairLocks.acquire(userId, targetId);
+        User first = requireUser(Math.min(userId, targetId), userId);
+        User second = requireUser(Math.max(userId, targetId), userId);
         User swiper = first.getId().equals(userId) ? first : second;
         User target = first.getId().equals(targetId) ? first : second;
 
@@ -60,8 +63,8 @@ public class SwipeService {
         return new SwipeResponse(swipe.getId(), matchInfo != null, matchInfo);
     }
 
-    private User lockUser(Long id, Long currentUserId) {
-        return users.findByIdForUpdate(id).orElseThrow(() -> id.equals(currentUserId)
+    private User requireUser(Long id, Long currentUserId) {
+        return users.findById(id).orElseThrow(() -> id.equals(currentUserId)
                 ? new ApiException(HttpStatus.UNAUTHORIZED, "USER_NOT_FOUND", "User does not exist")
                 : new ApiException(HttpStatus.NOT_FOUND, "TARGET_NOT_FOUND", "Target user does not exist"));
     }
