@@ -30,7 +30,8 @@ public class SwipeController {
             @ApiResponse(responseCode = "400", description = "Dữ liệu không hợp lệ hoặc tự quẹt"),
             @ApiResponse(responseCode = "401", description = "Chưa xác thực"),
             @ApiResponse(responseCode = "404", description = "Hồ sơ đích không tồn tại"),
-            @ApiResponse(responseCode = "409", description = "Đã quẹt hồ sơ này")
+            @ApiResponse(responseCode = "409", description = "Đã quẹt hồ sơ này"),
+            @ApiResponse(responseCode = "503", description = "SWIPE_LOCK_TIMEOUT: cặp đang bận, có thể thử lại")
     })
     public SwipeResponse swipe(
             @Parameter(hidden = true) @RequestAttribute(CurrentUser.ID) Long userId,

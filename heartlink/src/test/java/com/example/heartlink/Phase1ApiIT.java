@@ -15,6 +15,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
@@ -37,6 +39,7 @@ class Phase1ApiIT {
     @Autowired UserRepository users;
     @Autowired SwipeService swipes;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
     MockMvc mvc;
     Long a;
     Long b;
@@ -318,6 +321,44 @@ class Phase1ApiIT {
         } finally {
             jdbc.execute("alter table notifications drop constraint test_reject_notification");
         }
+    }
+
+    @Test
+    void overlappingPairsCanSwipeWhileReversePairTimesOutAndRetriesAfterRollback() {
+        var transaction = new TransactionTemplate(transactionManager);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            transaction.executeWithoutResult(status -> {
+                jdbc.execute("SET LOCAL lock_timeout = '6s'");
+                assertThat(swipes.swipe(a, new SwipeRequest(b, "like")).matched()).isFalse();
+                assertThat(jdbc.queryForObject("SHOW lock_timeout", String.class)).isEqualTo("6s");
+
+                var contender = pool.submit(() -> {
+                    mvc.perform(post("/api/v1/swipes").header("Authorization", auth(a))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"target_id\":" + c + ",\"action\":\"like\"}"))
+                            .andExpect(status().isCreated());
+                    mvc.perform(post("/api/v1/swipes").header("Authorization", auth(b))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"target_id\":" + a + ",\"action\":\"like\"}"))
+                            .andExpect(status().isServiceUnavailable())
+                            .andExpect(jsonPath("$.error.code").value("SWIPE_LOCK_TIMEOUT"));
+                    return null;
+                });
+                assertThatCode(() -> contender.get(8, TimeUnit.SECONDS)).doesNotThrowAnyException();
+                status.setRollbackOnly();
+            });
+        }
+
+        assertThat(count("swipes")).isEqualTo(1);
+        assertThat(count("matches")).isZero();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM pg_locks
+                WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                """, Long.class)).isZero();
+        assertThat(swipes.swipe(b, new SwipeRequest(a, "like")).matched()).isFalse();
+        assertThat(swipes.swipe(a, new SwipeRequest(b, "like")).matched()).isTrue();
+        assertThat(count("matches")).isEqualTo(1);
+        assertThat(count("notifications")).isEqualTo(2);
     }
 
     private long count(String table) {
