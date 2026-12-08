@@ -259,6 +259,20 @@ class AuthHttpTests {
                 .hasRootCause(checkSql);
     }
 
+    @Test
+    void sqlMessageMentioningEmailConstraintDoesNotBecomeHttp409() {
+        for (String constraint : List.of("uq_users_email_archive", "users_email_key_backup", "uq_users_email")) {
+            SQLException sql = new SQLException(
+                    "duplicate key violates unique constraint \"" + constraint + "\"", "23505");
+            when(userRepository.saveAndFlush(any(User.class)))
+                    .thenThrow(new DataIntegrityViolationException("unstructured driver error", sql));
+            assertThatThrownBy(() -> mvc.perform(post("/api/v1/auth/register")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(registerJson("fresh@example.com", "123456", "Fresh"))))
+                    .isInstanceOf(ServletException.class).hasRootCause(sql);
+        }
+    }
+
     private String registerJson(String email, String password, String name) throws Exception {
         return objectMapper.writeValueAsString(Map.of(
                 "email", email,

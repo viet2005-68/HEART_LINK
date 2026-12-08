@@ -23,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
-import java.sql.SQLException;
 import java.time.Clock;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -125,29 +124,11 @@ public class AuthService {
         IdentityHashMap<Throwable, Boolean> visited = new IdentityHashMap<>();
         for (Throwable curr = throwable; curr != null && visited.put(curr, Boolean.TRUE) == null; curr = curr.getCause()) {
             if (curr instanceof ConstraintViolationException cve) {
-                String sqlState = cve.getSQLState();
-                if (sqlState != null && !SQLSTATE_UNIQUE_VIOLATION.equals(sqlState)) {
-                    return false;
-                }
+                // Match structured metadata only. SQL messages and detail values may
+                // contain an email constraint name even when another constraint failed.
                 String constraintName = normalizeConstraintName(cve.getConstraintName());
-                if (constraintName != null) {
-                    return EMAIL_UNIQUE_CONSTRAINTS.contains(constraintName);
-                }
-            }
-            if (curr instanceof SQLException sqlEx) {
-                if (!SQLSTATE_UNIQUE_VIOLATION.equals(sqlEx.getSQLState())) {
-                    return false;
-                }
-                String msg = sqlEx.getMessage();
-                if (msg != null) {
-                    String lower = msg.toLowerCase(Locale.ROOT);
-                    for (String expected : EMAIL_UNIQUE_CONSTRAINTS) {
-                        if (lower.contains(expected)) {
-                            return true;
-                        }
-                    }
-                }
-                return false;
+                return SQLSTATE_UNIQUE_VIOLATION.equals(cve.getSQLState())
+                        && constraintName != null && EMAIL_UNIQUE_CONSTRAINTS.contains(constraintName);
             }
         }
         return false;

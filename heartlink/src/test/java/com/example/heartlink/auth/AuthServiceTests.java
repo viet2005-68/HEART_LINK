@@ -245,6 +245,37 @@ class AuthServiceTests {
     }
 
     @Test
+    void emailConstraintClassificationRequiresExactMetadataAndUniqueSqlState() {
+        for (String name : List.of("uq_users_email", "users_email_key", "public.uq_users_email")) {
+            var failure = new ConstraintViolationException("duplicate", new SQLException("duplicate", "23505"), name);
+            assertThat(AuthService.isEmailUniqueViolation(new DataIntegrityViolationException("wrapped", failure)))
+                    .as("recognized email constraint %s", name).isTrue();
+        }
+        for (String state : List.of("23502", "23514", "")) {
+            var failure = new ConstraintViolationException("not a unique violation", new SQLException("failure", state), "uq_users_email");
+            assertThat(AuthService.isEmailUniqueViolation(failure)).as("SQL state %s", state).isFalse();
+        }
+        var missingState = new ConstraintViolationException("unknown", new SQLException("unknown"), "uq_users_email");
+        assertThat(AuthService.isEmailUniqueViolation(missingState)).isFalse();
+    }
+
+    @Test
+    void unstructuredSqlTextCannotImpersonateEmailConstraint() {
+        for (String message : List.of(
+                "duplicate key violates unique constraint \"uq_users_email_archive\"",
+                "duplicate key violates unique constraint \"users_email_key_backup\"",
+                "duplicate key violates unique constraint \"users_pkey\"; detail contains uq_users_email",
+                "duplicate key violates unique constraint \"uq_users_email\"")) {
+            var failure = new DataIntegrityViolationException("wrapped", new SQLException(message, "23505"));
+            assertThat(AuthService.isEmailUniqueViolation(failure)).isFalse();
+            when(userRepository.saveAndFlush(any(User.class))).thenThrow(failure);
+            assertThat(catchThrowable(() -> authService.register(
+                    new RegisterRequest("fresh@example.com", "123456", "Fresh", null))))
+                    .isSameAs(failure);
+        }
+    }
+
+    @Test
     void requestToStringAndExceptionsNeverContainRawPassword() {
         String secret = "Sup3rS3cretTiếngViệt🔒";
         RegisterRequest reg = new RegisterRequest("a@example.com", secret, "Anna", null);
