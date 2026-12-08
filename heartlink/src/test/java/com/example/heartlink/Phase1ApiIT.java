@@ -234,6 +234,46 @@ class Phase1ApiIT {
     }
 
     @Test
+    void concurrentStarPairsAndIndependentPairsKeepMatchAndNotificationCounts() throws Exception {
+        Long d = user("d");
+        Long e = user("e");
+        var gate = new CyclicBarrier(4);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var abForward = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(b, "like")); });
+            var abReverse = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(b, new SwipeRequest(a, "like")); });
+            var deForward = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(d, new SwipeRequest(e, "like")); });
+            var deReverse = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(e, new SwipeRequest(d, "like")); });
+            for (var future : java.util.List.of(abForward, abReverse, deForward, deReverse)) {
+                future.get(15, TimeUnit.SECONDS);
+            }
+        }
+        assertThat(count("swipes")).isEqualTo(4);
+        assertThat(count("matches")).isEqualTo(2);
+        assertThat(count("notifications")).isEqualTo(4);
+        assertThat(jdbc.queryForObject("select count(*) from matches where user_a_id = ? and user_b_id = ?", Long.class,
+                Math.min(a, b), Math.max(a, b))).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from matches where user_a_id = ? and user_b_id = ?", Long.class,
+                Math.min(d, e), Math.max(d, e))).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentSwipesAroundSharedStarUserCreateOneMatchPerPair() throws Exception {
+        var gate = new CyclicBarrier(4);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var jobs = java.util.List.of(
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(b, "like")); }),
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(b, new SwipeRequest(a, "like")); }),
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(c, "like")); }),
+                    pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(c, new SwipeRequest(a, "like")); }));
+            for (var future : jobs) future.get(15, TimeUnit.SECONDS);
+        }
+        assertThat(count("swipes")).isEqualTo(4);
+        assertThat(count("matches")).isEqualTo(2);
+        assertThat(count("notifications")).isEqualTo(4);
+        assertThat(jdbc.queryForObject("select count(*) from matches where user_a_id = ?", Long.class, a)).isEqualTo(2);
+    }
+
+    @Test
     void concurrentDuplicateSwipesReturnCreatedAndConflict() throws Exception {
         var gate = new CyclicBarrier(2);
         java.util.concurrent.Callable<Integer> call = () -> {
