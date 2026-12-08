@@ -42,6 +42,9 @@ public class TrafficLimitProperties {
     public void setAuthRefillPeriod(Duration authRefillPeriod) { this.authRefillPeriod = authRefillPeriod; }
     public List<String> getTrustedProxies() { return trustedProxies; }
     public void setTrustedProxies(List<String> trustedProxies) {
-        this.trustedProxies = trustedProxies == null ? new ArrayList<>() : new ArrayList<>(trustedProxies);
+        this.trustedProxies = trustedProxies == null ? new ArrayList<>() : trustedProxies.stream()
+                .filter(value -> value != null && !value.isBlank())
+                .map(String::trim)
+                .toList();
     }
 }
