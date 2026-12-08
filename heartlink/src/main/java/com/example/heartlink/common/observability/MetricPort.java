@@ -7,7 +7,8 @@ public interface MetricPort {
     enum Event {
         NOTIFICATION_CREATED,
         NOTIFICATION_DELIVERED,
-        NOTIFICATION_DELIVERY_FAILED
+        NOTIFICATION_DELIVERY_FAILED,
+        RATE_LIMIT_REJECTED
     }
 
     enum Outcome {

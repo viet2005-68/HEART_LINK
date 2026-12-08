@@ -11,4 +11,21 @@ public class TrafficLimitConfiguration {
     TokenBucketRegistry tokenBucketRegistry(TrafficLimitProperties properties) {
         return new TokenBucketRegistry(properties.getMaximumEntries(), properties.getIdleTtl());
     }
+
+    @Bean
+    ClientIpResolver clientIpResolver(TrafficLimitProperties properties) {
+        return new ClientIpResolver(properties.getTrustedProxies());
+    }
+
+    @Bean
+    TokenBucketRegistry.Policy userRateLimitPolicy(TrafficLimitProperties properties) {
+        return new TokenBucketRegistry.Policy(properties.getUserCapacity(), properties.getUserRefillTokens(),
+                properties.getUserRefillPeriod());
+    }
+
+    @Bean
+    TokenBucketRegistry.Policy authRateLimitPolicy(TrafficLimitProperties properties) {
+        return new TokenBucketRegistry.Policy(properties.getAuthCapacity(), properties.getAuthRefillTokens(),
+                properties.getAuthRefillPeriod());
+    }
 }
