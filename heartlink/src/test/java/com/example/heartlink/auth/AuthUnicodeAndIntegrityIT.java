@@ -21,6 +21,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -183,6 +184,43 @@ class AuthUnicodeAndIntegrityIT {
                     .doesNotContain("chk_t05_reject_name");
         } finally {
             jdbc.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS chk_t05_reject_name");
+        }
+    }
+
+    @Test
+    void asciiAndEmojiBoundariesWorkThroughRealHttpAndDatabase() throws Exception {
+        int index = 0;
+        for (String password : List.of("a".repeat(72), "🔒".repeat(18))) {
+            String email = "boundary" + index++ + "@example.com";
+            assertThat(password.getBytes(StandardCharsets.UTF_8)).hasSize(72);
+            assertThat(postJson("/api/v1/auth/register", Map.of(
+                    "email", email, "password", password, "name", "Boundary")).statusCode()).isEqualTo(201);
+            assertThat(postJson("/api/v1/auth/login", Map.of(
+                    "email", email, "password", password)).statusCode()).isEqualTo(200);
+            for (String endpoint : List.of("register", "login")) {
+                HttpResponse<String> rejected = postJson("/api/v1/auth/" + endpoint, Map.of(
+                        "email", email, "password", password + "x", "name", "Boundary"));
+                assertThat(rejected.statusCode()).isEqualTo(400);
+                assertThat(errorCode(rejected)).isEqualTo("VALIDATION_ERROR");
+            }
+        }
+    }
+
+    @Test
+    void similarlyNamedNonEmailUniqueConstraintReturns500InsteadOfEmailTaken() throws Exception {
+        jdbc.update("INSERT INTO users (email, password_hash, name, created_at) VALUES (?, ?, ?, NOW())",
+                "existing@example.com", LEGACY_SEED_HASH, "Same Name");
+        // A different unique constraint whose name contains the real email constraint name.
+        jdbc.execute("ALTER TABLE users ADD CONSTRAINT uq_users_email_archive UNIQUE (name)");
+        try {
+            HttpResponse<String> response = postJson("/api/v1/auth/register", Map.of(
+                    "email", "different@example.com", "password", "123456", "name", "Same Name"));
+            assertThat(response.statusCode()).isEqualTo(500);
+            assertThat(response.body()).doesNotContain("EMAIL_TAKEN", "uq_users_email_archive", "123456");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE email = 'different@example.com'", Long.class))
+                    .isZero();
+        } finally {
+            jdbc.execute("ALTER TABLE users DROP CONSTRAINT uq_users_email_archive");
         }
     }
 
