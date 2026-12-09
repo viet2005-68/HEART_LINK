@@ -171,6 +171,18 @@ public class NotificationStream implements UserEventStream {
             connection.closing = true;
             connection.pending.clear();
             metrics.increment(MetricPort.Event.SSE_DISPATCH_REJECTED, MetricPort.Outcome.FAILURE);
+            closeAfterDispatchFailure(connection);
+        }
+    }
+
+    private void closeAfterDispatchFailure(Connection connection) {
+        try {
+            connection.emitter.complete();
+        } catch (RuntimeException closeFailure) {
+            log.debug("Notification stream close after dispatch rejection failed", closeFailure);
+        } finally {
+            // SseEmitter callbacks are container-owned and may not run for a rejected task.
+            remove(connection);
         }
     }
 
@@ -207,6 +219,7 @@ public class NotificationStream implements UserEventStream {
             try {
                 connection.emitter.completeWithError(exception);
             } finally {
+                // A mocked/container emitter is not required to invoke onCompletion here.
                 remove(connection);
             }
             return;
