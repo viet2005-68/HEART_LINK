@@ -40,12 +40,12 @@ public class RateLimitOpenApiConfiguration {
                     if ("/api/v1/swipes".equals(path)) {
                         ApiResponse unavailable = responses.get("503");
                         if (unavailable == null) {
-                            unavailable = new ApiResponse()
-                                    .description("Swipe admission capacity is full or the pair lock timed out.");
+                            unavailable = new ApiResponse();
                             responses.addApiResponse("503", unavailable);
                         }
+                        unavailable.description("SWIPE_ADMISSION_REJECTED when capacity is full, or SWIPE_LOCK_TIMEOUT when the pair lock times out.");
                         unavailable.addHeaderObject("Retry-After", new Header()
-                                .description("Minimum number of seconds to wait before retrying.")
+                                .description("Minimum seconds before retrying. Present on SWIPE_ADMISSION_REJECTED.")
                                 .schema(new IntegerSchema().minimum(java.math.BigDecimal.ONE)));
                     }
                 }

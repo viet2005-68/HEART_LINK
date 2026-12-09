@@ -185,7 +185,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '503':
-          description: SWIPE_LOCK_TIMEOUT. The pair is busy and the swipe can be retried.
+          description: SWIPE_ADMISSION_REJECTED when capacity is full, or SWIPE_LOCK_TIMEOUT when the pair lock times out.
+          headers:
+            Retry-After:
+              description: Minimum seconds before retrying. Present on SWIPE_ADMISSION_REJECTED.
+              schema: { type: integer, minimum: 1 }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }

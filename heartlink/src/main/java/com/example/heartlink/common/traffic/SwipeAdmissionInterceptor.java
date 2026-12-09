@@ -53,7 +53,10 @@ public class SwipeAdmissionInterceptor implements HandlerInterceptor {
     }
 
     private static void writeUnavailable(HttpServletResponse response, Duration retryAfter) throws IOException {
-        long seconds = retryAfter.getSeconds() + (retryAfter.getNano() > 0 ? 1 : 0);
+        long seconds = retryAfter.getSeconds();
+        if (retryAfter.getNano() > 0 && seconds < Long.MAX_VALUE) {
+            seconds++;
+        }
         response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
         response.setHeader(HttpHeaders.RETRY_AFTER, Long.toString(Math.max(1, seconds)));
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);

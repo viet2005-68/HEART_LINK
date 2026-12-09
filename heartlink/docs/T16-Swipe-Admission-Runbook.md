@@ -11,7 +11,7 @@ Admission control applies only to `POST /api/v1/swipes`. The MVC interceptor run
 | `HEARTLINK_SWIPE_ADMISSION_TIMEOUT` | `PT0.25S` | Finite time a request may wait for a permit |
 | `HEARTLINK_SWIPE_ADMISSION_RETRY_AFTER` | `PT1S` | Retry delay returned on HTTP 503 |
 
-The defaults are process-local and intentionally do not change the Hikari pool size or datasource layout. T09's pair-lock adapter keeps its own finite PostgreSQL lock timeout and maps that timeout to 503.
+The gate also allows at most `HEARTLINK_SWIPE_MAX_IN_FLIGHT` requests to wait for permits. Once that queue fills, new contenders receive `503` immediately, which bounds the number of servlet workers occupied by swipe requests. Keep the in-flight cap below the Hikari maximum so other routes have database capacity. T09's pair-lock adapter keeps its own finite PostgreSQL lock timeout and maps it to `503`.
 
 ## Responses and metrics
 

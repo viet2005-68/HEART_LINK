@@ -6,10 +6,53 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SwipeAdmissionGateTests {
+    @Test
+    void boundsWaitingRequestsAndReusesTheSlotAfterAnInterrupt() throws Exception {
+        var registry = new SimpleMeterRegistry();
+        var metrics = new SwipeAdmissionMetrics(registry, metricPort(registry));
+        var gate = new SwipeAdmissionGate(properties(1, Duration.ofSeconds(10)), metrics);
+        try (var owner = gate.acquire()) {
+            var result = new FutureTask<>(() -> gate.acquire() == null && Thread.currentThread().isInterrupted());
+            var waiter = new Thread(result);
+            waiter.start();
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (waiter.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+                    Thread.sleep(1);
+                }
+                assertThat(waiter.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+
+                var overflow = new FutureTask<>(gate::acquire);
+                new Thread(overflow).start();
+                assertThat(overflow.get(2, TimeUnit.SECONDS)).isNull();
+            } finally {
+                waiter.interrupt();
+                waiter.join(2_000);
+            }
+            assertThat(result.get(2, TimeUnit.SECONDS)).isTrue();
+
+            var next = new FutureTask<>(gate::acquire);
+            var nextWaiter = new Thread(next);
+            nextWaiter.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (nextWaiter.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertThat(nextWaiter.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+            owner.close();
+            try (var permit = next.get(2, TimeUnit.SECONDS)) {
+                assertThat(permit).isNotNull();
+            }
+        }
+        assertThat(metrics.inFlight()).isZero();
+    }
+
 
     @Test
     void boundsConcurrentPermitsRecordsAdmissionAndReleasesExactlyOnce() {
