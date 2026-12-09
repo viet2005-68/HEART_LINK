@@ -64,6 +64,7 @@ public class NotificationStream implements UserEventStream {
                 .name("heartlink-sse-", 0).factory(), new ThreadPoolExecutor.AbortPolicy());
         Gauge.builder("heartlink.sse.connections", this, NotificationStream::activeConnections).register(registry);
         Gauge.builder("heartlink.sse.dispatch.active", writers, ThreadPoolExecutor::getActiveCount).register(registry);
+        Gauge.builder("heartlink.sse.dispatch.threads", writers, ThreadPoolExecutor::getPoolSize).register(registry);
         Gauge.builder("heartlink.sse.dispatch.queued", writers, pool -> pool.getQueue().size()).register(registry);
     }
 
@@ -87,7 +88,11 @@ public class NotificationStream implements UserEventStream {
             connection.pending.addLast(new Frame(SseEmitter.event().comment("connected").reconnectTime(3000), false));
             connection.emitter.onCompletion(() -> remove(connection));
             connection.emitter.onError(error -> remove(connection));
-            connection.emitter.onTimeout(() -> requestClose(connection));
+            connection.emitter.onTimeout(() -> {
+                requestClose(connection);
+                // The servlet container may already have completed the async response at this point.
+                remove(connection);
+            });
             connections.computeIfAbsent(userId, ignored -> new HashSet<>()).add(connection);
             activeConnections++;
             return connection;
@@ -183,7 +188,7 @@ public class NotificationStream implements UserEventStream {
             }
         }
         if (frame == null) {
-            connection.emitter.complete();
+            completeAndRemove(connection);
             return;
         }
 
@@ -199,7 +204,11 @@ public class NotificationStream implements UserEventStream {
         } catch (RuntimeException exception) {
             recordMatchDelivery(frame, false);
             log.debug("Notification stream delivery failed", exception);
-            connection.emitter.completeWithError(exception);
+            try {
+                connection.emitter.completeWithError(exception);
+            } finally {
+                remove(connection);
+            }
             return;
         }
 
@@ -211,7 +220,15 @@ public class NotificationStream implements UserEventStream {
                 return;
             }
         }
-        connection.emitter.complete();
+        completeAndRemove(connection);
+    }
+
+    private void completeAndRemove(Connection connection) {
+        try {
+            connection.emitter.complete();
+        } finally {
+            remove(connection);
+        }
     }
 
     private void recordMatchDelivery(Frame frame, boolean sent) {
