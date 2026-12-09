@@ -8,6 +8,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 
 import java.net.URI;
@@ -22,7 +24,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:postgresql://127.0.0.1:55832/heartlink_test",
         "app.traffic.rate-limit.enabled=true",
         "app.traffic.rate-limit.user-capacity=2",
         "app.traffic.rate-limit.user-refill-tokens=1",
@@ -33,6 +34,15 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.traffic.rate-limit.trusted-proxies=127.0.0.1/32"
 })
 class RateLimitIT {
+    private static final String DEFAULT_TEST_DATABASE_URL =
+            "jdbc:postgresql://127.0.0.1:55432/heartlink_test";
+
+    @DynamicPropertySource
+    static void registerTestDatabase(DynamicPropertyRegistry registry) {
+        String databaseUrl = System.getenv().getOrDefault("HEARTLINK_TEST_DB_URL", DEFAULT_TEST_DATABASE_URL);
+        registry.add("spring.datasource.url", () -> databaseUrl);
+    }
+
     private final HttpClient http = HttpClient.newHttpClient();
 
     @LocalServerPort
