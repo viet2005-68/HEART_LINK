@@ -15,7 +15,17 @@ Vượt giới hạn theo user trả `429 SSE_USER_LIMIT`. Hết chỗ trên ins
 
 Mỗi kết nối có tối đa một tác vụ chờ chạy trong executor, với hàng đợi tác vụ giới hạn bằng số kết nối tối đa. Writer nhường luồng sau mỗi frame. Khi hàng đợi của một kết nối đầy, dispatcher bỏ các frame chưa gửi và đánh dấu đóng kết nối đó. Writer xử lý đóng sau lượt ghi đang chạy. Nếu việc ghi socket đang chặn, thời điểm đóng thực tế còn phụ thuộc vào servlet container. Giới hạn trên vẫn áp dụng trong thời gian đó. Client kết nối lại và dùng REST để đồng bộ dữ liệu đã lưu.
 
+Nếu executor từ chối task trong lúc shutdown hoặc do race ở capacity boundary, stream
+được complete và registry bị remove ngay cả khi servlet container không phát callback
+completion. Tương tự, lỗi runtime từ emitter được coi là terminal cho connection và
+được cleanup idempotent; một connection lỗi không giữ lại slot global/per-user.
+
 Actuator công bố các gauge `heartlink.sse.connections`, `heartlink.sse.dispatch.active` và `heartlink.sse.dispatch.queued`. Bộ đếm `heartlink.events` ghi `sse_connection_rejected`, `sse_queue_overflow` và `sse_dispatch_rejected` với outcome `failure`. Metrics sử dụng nhãn cố định.
+
+Unit smoke tests kiểm tra routing tới nhiều device, cap user/global, thứ tự frame,
+queue overflow chỉ đóng connection quá tải, và cleanup sau lỗi writer. Network
+integration test kiểm tra cap và chỉ phát match event đã commit; kiểm tra slow-reader,
+JWT expiry và shutdown lifecycle thuộc T24.
 
 ## Điểm tích hợp T22
 
