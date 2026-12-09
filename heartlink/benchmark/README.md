@@ -108,3 +108,27 @@ python benchmark/recommendation_query_plan_matrix.py --save-committed-artifacts
 Raw per-repetition measurements and full JSON plans are written to
 `target/t19-query-plan-matrix/`, while the reproducible summary matrix and
 highlighted plans are stored in `benchmark/plans/`.
+
+## T20 match `OFFSET`/`COUNT` plan audit (`match_and_read_tuning_audit.py`)
+
+`benchmark/match_and_read_tuning_audit.py` builds an isolated 15,000-user /
+26,000-match snapshot from Flyway `V1`..`V3` migrations and measures repeated
+`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plans across `M in {0, 20, 200, 2000}`
+active matches per user and `OFFSET in {0, 100, 500, 1000, 1980}` while
+verifying 100% `COUNT` and ordered `(created_at DESC, id DESC)` page parity
+between:
+
+- `M0_phase1_or_join_fetch` (legacy Phase 1 `OR` + `JOIN FETCH userA, userB`);
+- `M1_t20_disjoint_late_proj` (integrated T20 disjoint `UNION ALL` + late
+  partner projection + two Index-Only `COUNT(*)` subqueries);
+- `M2_backlog_covering_index` (index-backlog probe `(user_x_id, status,
+  created_at DESC, id DESC) INCLUDE (partner_id)`).
+
+```bash
+docker compose -f docker-compose.test.yml up -d --wait
+python benchmark/match_and_read_tuning_audit.py --save-committed-artifacts
+```
+
+Raw JSON outputs are written to `target/t20-match-audit/`, and committed summary
+and highlighted plans are written to `benchmark/plans/t20_match_audit_summary.csv`
+and `benchmark/plans/t20_match_audit_highlights.json`.
