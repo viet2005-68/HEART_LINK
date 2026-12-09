@@ -5,8 +5,10 @@ import com.example.heartlink.repository.SwipeIdempotencyRepository;
 import com.example.heartlink.swipe.dto.SwipeRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -24,10 +26,39 @@ public class IdempotentSwipeService {
 
     private final SwipeIdempotencyRepository reservations;
     private final Clock clock;
+    private final SwipeService swipes;
+    private final ObjectMapper json;
 
-    public IdempotentSwipeService(SwipeIdempotencyRepository reservations, Clock clock) {
+    public IdempotentSwipeService(SwipeIdempotencyRepository reservations, Clock clock, SwipeService swipes,
+                                  ObjectMapper json) {
         this.reservations = reservations;
         this.clock = clock;
+        this.swipes = swipes;
+        this.json = json;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Reply swipe(long userId, String key, SwipeRequest request) {
+        validateKey(key);
+        byte[] fingerprint = fingerprint(request);
+        if (tryReserve(userId, key, fingerprint)) {
+            // The idempotency row is already locked when SwipeService acquires the pair lock.
+            String body = json.writeValueAsString(swipes.swipe(userId, request));
+            int status = HttpStatus.CREATED.value();
+            reservations.saveSnapshot(userId, ROUTE, key, status, body);
+            return new Reply(status, body);
+        }
+
+        var snapshot = reservations.findSnapshot(userId, ROUTE, key)
+                .orElseThrow(() -> new IllegalStateException("Swipe idempotency reservation disappeared"));
+        if (!MessageDigest.isEqual(fingerprint, snapshot.fingerprint())) {
+            throw new ApiException(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_CONFLICT",
+                    "Idempotency key was already used with a different swipe request");
+        }
+        if (snapshot.status() == null || snapshot.body() == null) {
+            throw new IllegalStateException("Swipe idempotency reservation has no completed response");
+        }
+        return new Reply(snapshot.status(), snapshot.body());
     }
 
     /**
@@ -36,12 +67,20 @@ public class IdempotentSwipeService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean reserve(long userId, String key, SwipeRequest request) {
+        validateKey(key);
+        return tryReserve(userId, key, fingerprint(request));
+    }
+
+    private boolean tryReserve(long userId, String key, byte[] fingerprint) {
+        return reservations.tryReserve(userId, ROUTE, key, fingerprint,
+                clock.instant().plus(RETENTION).atOffset(ZoneOffset.UTC));
+    }
+
+    private static void validateKey(String key) {
         if (key == null || !KEY_FORMAT.matcher(key).matches()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY",
                     "Idempotency key must contain 1-128 visible ASCII characters");
         }
-        return reservations.tryReserve(userId, ROUTE, key, fingerprint(request),
-                clock.instant().plus(RETENTION).atOffset(ZoneOffset.UTC));
     }
 
     static byte[] fingerprint(SwipeRequest request) {
@@ -56,4 +95,6 @@ public class IdempotentSwipeService {
             throw new IllegalStateException("SHA-256 unavailable", exception);
         }
     }
+
+    public record Reply(int status, String body) {}
 }

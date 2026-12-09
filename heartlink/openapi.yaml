@@ -130,6 +130,21 @@ paths:
     post:
       tags: [Swipes]
       summary: Like or pass a profile; returns a match when likes are mutual
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          description: >-
+            Optional key scoped to the authenticated user and this route. Within 24 hours,
+            retrying the same target and action returns the original successful status and body,
+            even if the match has since been cancelled. A different target or action returns
+            IDEMPOTENCY_KEY_CONFLICT. Failed requests do not reserve the key. After expiration,
+            the normal swipe rules apply again.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[!-~]{1,128}$'
       requestBody:
         required: true
         content:
@@ -142,7 +157,7 @@ paths:
                 action: { type: string, enum: [like, pass] }
       responses:
         '201':
-          description: Swipe recorded
+          description: Swipe recorded or original successful response replayed
           content:
             application/json:
               schema:
@@ -157,10 +172,18 @@ paths:
                     properties:
                       id: { type: integer, format: int64 }
                       with_user_id: { type: integer, format: int64 }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400':
+          description: Invalid request, including INVALID_IDEMPOTENCY_KEY for a malformed key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '409':
+          description: ALREADY_SWIPED for a duplicate swipe or IDEMPOTENCY_KEY_CONFLICT for a reused key with a different payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '503':
           description: SWIPE_LOCK_TIMEOUT. The pair is busy and the swipe can be retried.
           content:
