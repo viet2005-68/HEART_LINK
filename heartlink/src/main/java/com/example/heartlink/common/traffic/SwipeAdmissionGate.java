@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class SwipeAdmissionGate {
     private final SwipeAdmissionProperties properties;
     private final Semaphore permits;
+    private final Semaphore waitingSlots;
+    private final long acquireTimeoutNanos;
     private final SwipeAdmissionMetrics metrics;
 
     public SwipeAdmissionGate(SwipeAdmissionProperties properties, SwipeAdmissionMetrics metrics) {
@@ -20,8 +22,14 @@ public class SwipeAdmissionGate {
         }
         requireNonNegative(properties.getAcquireTimeout(), "acquire-timeout");
         requireNonNegative(properties.getRetryAfter(), "retry-after");
+        try {
+            this.acquireTimeoutNanos = properties.getAcquireTimeout().toNanos();
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("Swipe admission acquire-timeout exceeds the supported range", exception);
+        }
         this.properties = properties;
         this.permits = new Semaphore(properties.getMaximumInFlight(), true);
+        this.waitingSlots = new Semaphore(properties.getMaximumInFlight());
         this.metrics = metrics;
     }
 
@@ -33,7 +41,7 @@ public class SwipeAdmissionGate {
 
         boolean acquired;
         try {
-            acquired = permits.tryAcquire(properties.getAcquireTimeout().toNanos(), TimeUnit.NANOSECONDS);
+            acquired = tryAcquire();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             metrics.rejected();
@@ -51,6 +59,21 @@ public class SwipeAdmissionGate {
             throw exception;
         }
         return new Permit(permits, metrics);
+    }
+
+    private boolean tryAcquire() throws InterruptedException {
+        // A timed zero-wait acquisition still honors the existing admission queue.
+        if (permits.tryAcquire(0, TimeUnit.NANOSECONDS)) {
+            return true;
+        }
+        if (acquireTimeoutNanos == 0 || !waitingSlots.tryAcquire()) {
+            return false;
+        }
+        try {
+            return permits.tryAcquire(acquireTimeoutNanos, TimeUnit.NANOSECONDS);
+        } finally {
+            waitingSlots.release();
+        }
     }
 
     private static void requireNonNegative(Duration value, String name) {
