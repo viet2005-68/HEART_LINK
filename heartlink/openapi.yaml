@@ -287,15 +287,23 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
     get:
       tags: [Chat]
-      summary: Read message history of an active match
-      description: Newest ID first. Pass next_before as before for older messages. Omit before to refresh the latest page. A null next_before means no older page. Only active match participants can read history.
+      summary: Read history or newer messages of an active match
+      description: >-
+        History is newest ID first. Pass next_before as before to read older messages or omit both cursors for
+        the latest page. Pass after to read newer messages in ascending ID order. The two cursors are mutually
+        exclusive. Only active match participants can read messages.
       parameters:
         - in: query
           name: limit
           schema: { type: integer, default: 20, minimum: 1, maximum: 50 }
         - in: query
           name: before
+          description: Exclusive upper ID for history pages.
           schema: { type: integer, format: int64, minimum: 1 }
+        - in: query
+          name: after
+          description: Exclusive lower ID for newer messages. Use 0 to start from the beginning.
+          schema: { type: integer, format: int64, minimum: 0 }
       responses:
         '200':
           description: Message page
@@ -308,7 +316,19 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Message' }
-                  next_before: { type: integer, format: int64, nullable: true }
+                  next_before:
+                    type: integer
+                    format: int64
+                    nullable: true
+                    description: Cursor for older messages, or null at the end of history or on an after page.
+                  next_after:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Present on after pages. Last returned ID, or the input cursor when items is empty.
+                  has_more:
+                    type: boolean
+                    description: Present on after pages. True if another newer message exists beyond this page.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
