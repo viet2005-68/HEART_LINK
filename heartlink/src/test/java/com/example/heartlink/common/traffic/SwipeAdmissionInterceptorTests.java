@@ -8,6 +8,10 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -52,6 +56,37 @@ class SwipeAdmissionInterceptorTests {
         assertThat(response.getHeader("Retry-After")).isEqualTo("1");
         assertThat(response.getContentAsString()).contains("SWIPE_ADMISSION_REJECTED");
         assertThat(metrics.inFlight()).isEqualTo(1);
+        occupied.close();
+        assertThat(metrics.inFlight()).isZero();
+    }
+
+    @Test
+    void interruptedWaiterIsRejectedAndDoesNotLeakOrReleaseAnotherRequestPermit() throws Exception {
+        var registry = new SimpleMeterRegistry();
+        var metrics = new SwipeAdmissionMetrics(registry, metricPort(registry));
+        var properties = properties(1, Duration.ofSeconds(30));
+        var gate = new SwipeAdmissionGate(properties, metrics);
+        var occupied = gate.acquire();
+        var started = new CountDownLatch(1);
+        var outcome = new AtomicReference<SwipeAdmissionGate.Permit>();
+        var interrupted = new AtomicBoolean();
+        Thread waiter = new Thread(() -> {
+            started.countDown();
+            outcome.set(gate.acquire());
+            interrupted.set(Thread.currentThread().isInterrupted());
+        });
+
+        waiter.start();
+        assertThat(started.await(1, TimeUnit.SECONDS)).isTrue();
+        waiter.interrupt();
+        waiter.join(1000);
+
+        assertThat(waiter.isAlive()).isFalse();
+        assertThat(outcome.get()).isNull();
+        assertThat(interrupted.get()).isTrue();
+        assertThat(metrics.inFlight()).isEqualTo(1);
+        assertThat(registry.get("heartlink.events").tag("event", "swipe_admission_rejected")
+                .tag("outcome", "failure").counter().count()).isEqualTo(1);
         occupied.close();
         assertThat(metrics.inFlight()).isZero();
     }
