@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -114,6 +115,29 @@ class NotificationStreamTests {
             assertThat(replacement.next()).contains(":connected");
         } finally {
             release.countDown();
+            stream.shutdown();
+        }
+    }
+
+    @Test
+    void removesConnectionWhenEmitterFailsWithoutInvokingCompletionCallback() throws Exception {
+        var stream = stream(1, 1, 1, 4);
+        try {
+            var failed = connect(stream, 1);
+            assertThat(failed.next()).contains(":connected");
+            doThrow(new IllegalStateException("writer failed"))
+                    .when(failed.emitter).send(any(SseEmitter.SseEventBuilder.class));
+
+            stream.publish(1, "dummy.created", 9L, "payload");
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (connections() != 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertThat(connections()).isZero();
+            var replacement = connect(stream, 1);
+            assertThat(replacement.next()).contains(":connected");
+        } finally {
             stream.shutdown();
         }
     }
