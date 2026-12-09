@@ -362,11 +362,25 @@ paths:
       summary: Subscribe to notification events using Server-Sent Events
       responses:
         '200':
-          description: Event stream; clients should also read notification history after reconnecting
+          description: Best-effort event stream. The server can close a stream whose send queue fills. Use notification history after reconnecting.
           content:
             text/event-stream:
               schema: { type: string, description: SSE events containing notification data JSON }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '429':
+          description: SSE_USER_LIMIT for the connection limit or RATE_LIMITED for the request rate limit
+          headers:
+            Retry-After:
+              description: Present on RATE_LIMITED responses.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '503':
+          description: SSE_CAPACITY_EXHAUSTED for the instance connection limit or shutdown
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
 components:
   securitySchemes:
     bearerAuth:
