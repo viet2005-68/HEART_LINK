@@ -1,5 +1,7 @@
 package com.example.heartlink;
 
+import com.example.heartlink.chat.ChatService;
+import com.example.heartlink.chat.dto.SendMessageRequest;
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.common.security.JwtAuthFilter;
 import com.example.heartlink.common.security.JwtService;
@@ -21,9 +23,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -38,6 +43,7 @@ class Phase1ApiIT {
     @Autowired JwtService jwt;
     @Autowired UserRepository users;
     @Autowired SwipeService swipes;
+    @Autowired ChatService chat;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
     MockMvc mvc;
@@ -86,7 +92,9 @@ class Phase1ApiIT {
         mvc.perform(get(path + "?limit=1").header("Authorization", auth(a)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(latestId.intValue()))
                 .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.next_before").value(latestId.intValue()));
+                .andExpect(jsonPath("$.next_before").value(latestId.intValue()))
+                .andExpect(jsonPath("$.next_after").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.has_more").doesNotHaveJsonPath());
         mvc.perform(get(path + "?limit=1&before=" + latestId).header("Authorization", auth(b)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(firstId.intValue()))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("\"next_before\":null")));
@@ -96,12 +104,16 @@ class Phase1ApiIT {
                         .header("Authorization", auth(c)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
         mvc.perform(get(path).header("Authorization", auth(c))).andExpect(status().isForbidden());
+        mvc.perform(get(path).param("after", "0").header("Authorization", auth(c)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("MATCH_FORBIDDEN"));
         mvc.perform(post(path).header("Authorization", auth(c)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"not allowed\"}"))
                 .andExpect(status().isForbidden());
         mvc.perform(delete("/api/v1/matches/" + matchId).header("Authorization", auth(a)))
                 .andExpect(status().isNoContent());
         mvc.perform(get(path).header("Authorization", auth(b))).andExpect(status().isNotFound());
+        mvc.perform(get(path).param("after", "0").header("Authorization", auth(b)))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.error.code").value("MATCH_NOT_FOUND"));
         mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"too late\"}"))
                 .andExpect(status().isNotFound());
@@ -114,6 +126,8 @@ class Phase1ApiIT {
         Long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
         String path = "/api/v1/matches/" + matchId + "/messages";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).param("after", "0").header("Authorization", "Bearer bad-token"))
+                .andExpect(status().isUnauthorized());
         mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"hi\"}"))
                 .andExpect(status().isUnauthorized());
         for (String body : new String[]{"{}", "null", "{", "{\"content\":null}",
@@ -121,7 +135,8 @@ class Phase1ApiIT {
             mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
         }
-        for (String query : new String[]{"limit=0", "limit=51", "limit=abc", "before=0", "before=-1", "before=abc"}) {
+        for (String query : new String[]{"limit=0", "limit=51", "limit=abc", "before=0", "before=-1", "before=abc",
+                "after=-1", "after=abc", "after=", "after=9223372036854775808", "after=0&before=1", "after=0&before="}) {
             mvc.perform(get(path + "?" + query).header("Authorization", auth(a)))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
         }
@@ -131,6 +146,80 @@ class Phase1ApiIT {
                         .content("{\"content\":\"" + "x".repeat(2000) + "\"}"))
                 .andExpect(status().isCreated());
         assertThat(count("messages")).isEqualTo(1);
+    }
+
+    @Test
+    void chatDeltaDrainsBacklogInIdOrderAndResumesPollingFromTheLastSeenId() throws Exception {
+        swipes.swipe(a, new SwipeRequest(b, "like"));
+        long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
+        swipes.swipe(a, new SwipeRequest(c, "like"));
+        long otherMatchId = swipes.swipe(c, new SwipeRequest(a, "like")).match().id();
+        String path = "/api/v1/matches/" + matchId + "/messages";
+        assertDeltaPage(path, 0, false);
+
+        long cursor = chat.send(a, matchId, new SendMessageRequest("already seen")).id();
+        long second = chat.send(b, matchId, new SendMessageRequest("two")).id();
+        chat.send(c, otherMatchId, new SendMessageRequest("different match"));
+        long third = chat.send(a, matchId, new SendMessageRequest("three")).id();
+        long fourth = chat.send(b, matchId, new SendMessageRequest("four")).id();
+        long fifth = chat.send(a, matchId, new SendMessageRequest("five")).id();
+
+        assertDeltaPage(path, cursor, true, second, third);
+        assertDeltaPage(path, third, false, fourth, fifth); // Exactly limit rows on the terminal page.
+
+        long sixth = chat.send(b, matchId, new SendMessageRequest("arrived between polls")).id();
+        assertDeltaPage(path, third, true, fourth, fifth);
+        assertDeltaPage(path, fifth, false, sixth);
+        assertDeltaPage(path, sixth, false);
+    }
+
+    @Test
+    void concurrentChatSendsInTheSameMatchCommitInIdOrderForDeltaReads() throws Exception {
+        swipes.swipe(a, new SwipeRequest(b, "like"));
+        long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
+        String path = "/api/v1/matches/" + matchId + "/messages";
+        var transaction = new TransactionTemplate(transactionManager);
+        var contenderPid = new CompletableFuture<Integer>();
+        record PendingSend(long id, Future<Long> contender) {}
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var pending = transaction.execute(status -> {
+                long id = chat.send(a, matchId, new SendMessageRequest("first")).id();
+                var contender = pool.submit(() -> transaction.execute(otherStatus -> {
+                    contenderPid.complete(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+                    return chat.send(b, matchId, new SendMessageRequest("second")).id();
+                }));
+                int pid = contenderPid.orTimeout(5, TimeUnit.SECONDS).join();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                boolean blocked = false;
+                while (System.nanoTime() < deadline && !contender.isDone()) {
+                    if (Boolean.TRUE.equals(jdbc.queryForObject(
+                            "select cardinality(pg_blocking_pids(?)) > 0", Boolean.class, pid))) {
+                        blocked = true;
+                        break;
+                    }
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+                }
+                assertThat(blocked).as("second send waits on the match before inserting").isTrue();
+                return new PendingSend(id, contender);
+            });
+            long secondId = pending.contender().get(5, TimeUnit.SECONDS);
+            assertThat(secondId).isGreaterThan(pending.id());
+            assertDeltaPage(path, 0, false, pending.id(), secondId);
+        }
+    }
+
+    private void assertDeltaPage(String path, long after, boolean hasMore, long... expectedIds) throws Exception {
+        var response = mvc.perform(get(path).param("after", Long.toString(after)).param("limit", "2")
+                        .header("Authorization", auth(a)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(expectedIds.length))
+                .andExpect(jsonPath("$.next_before").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.has_more").value(hasMore));
+        for (int i = 0; i < expectedIds.length; i++) {
+            response.andExpect(jsonPath("$.items[%d].id", i).value((Object) expectedIds[i]));
+        }
+        long nextAfter = expectedIds.length == 0 ? after : expectedIds[expectedIds.length - 1];
+        response.andExpect(jsonPath("$.next_after").value((Object) nextAfter));
     }
 
     @Test

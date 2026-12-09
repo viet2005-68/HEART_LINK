@@ -40,19 +40,29 @@ public class ChatService {
     }
 
     @Transactional(readOnly = true)
-    public MessagePageResponse list(Long userId, Long matchId, int limit, Long before) {
-        if (limit < 1 || limit > 50 || (before != null && before < 1)) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Invalid limit or before cursor");
+    public MessagePageResponse list(Long userId, Long matchId, int limit, Long before, Long after) {
+        if (limit < 1 || limit > 50 || (before != null && before < 1) || (after != null && after < 0)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Invalid limit or message cursor");
+        }
+        if (before != null && after != null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Use only one of before and after");
         }
         requireUser(userId);
         requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
-        // Fetch one extra row to determine whether older messages remain without a count query.
+        // A lookahead row tells both directions whether another page exists without a count.
         var page = PageRequest.of(0, limit + 1);
+        if (after != null) {
+            var rows = messages.findByMatchIdAndIdGreaterThanOrderByIdAsc(matchId, after, page);
+            var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
+            Long nextAfter = items.isEmpty() ? after : items.getLast().id();
+            return new MessagePageResponse(items, null, nextAfter, rows.size() > limit);
+        }
+
         var rows = before == null ? messages.findByMatchIdOrderByIdDesc(matchId, page)
                 : messages.findByMatchIdAndIdLessThanOrderByIdDesc(matchId, before, page);
         var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
         Long nextBefore = rows.size() > limit ? items.getLast().id() : null;
-        return new MessagePageResponse(items, nextBefore);
+        return new MessagePageResponse(items, nextBefore, null, null);
     }
 
     private void requireParticipant(Match match, Long userId) {
