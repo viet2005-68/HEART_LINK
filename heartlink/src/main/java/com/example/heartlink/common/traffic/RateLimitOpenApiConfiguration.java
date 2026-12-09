@@ -10,6 +10,7 @@ import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+
 @Configuration
 public class RateLimitOpenApiConfiguration {
 
@@ -35,6 +36,17 @@ public class RateLimitOpenApiConfiguration {
                                 .addHeaderObject("Retry-After", new Header()
                                         .description("Minimum number of seconds to wait before retrying.")
                                         .schema(new IntegerSchema().minimum(java.math.BigDecimal.ONE))));
+                    }
+                    if ("/api/v1/swipes".equals(path)) {
+                        ApiResponse unavailable = responses.get("503");
+                        if (unavailable == null) {
+                            unavailable = new ApiResponse()
+                                    .description("Swipe admission capacity is full or the pair lock timed out.");
+                            responses.addApiResponse("503", unavailable);
+                        }
+                        unavailable.addHeaderObject("Retry-After", new Header()
+                                .description("Minimum number of seconds to wait before retrying.")
+                                .schema(new IntegerSchema().minimum(java.math.BigDecimal.ONE)));
                     }
                 }
             });

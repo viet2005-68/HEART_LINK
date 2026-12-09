@@ -5,7 +5,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(TrafficLimitProperties.class)
+@EnableConfigurationProperties({TrafficLimitProperties.class, SwipeAdmissionProperties.class})
 public class TrafficLimitConfiguration {
     @Bean
     TokenBucketRegistry tokenBucketRegistry(TrafficLimitProperties properties) {
