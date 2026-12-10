@@ -67,11 +67,32 @@ Authorization: Bearer <access_token>
 
 Backend đọc tối đa `limit + 1` dòng để xác định `has_more`. Thao tác gửi lấy khóa của match trước khi cấp ID tin nhắn, nên hai lượt gửi cùng match không thể commit đảo thứ tự ID qua đường API. Các ID giữa hai tin của cùng match có thể cách nhau.
 
+## Tín hiệu tin mới qua SSE
+
+Mở `GET /api/v1/notifications/stream` với `Authorization: Bearer <access_token>`. Sau commit, mỗi thiết bị đang kết nối của cả hai thành viên có thể nhận frame sau.
+
+```text
+event:message.created
+data:{"match_id":42,"message_id":127}
+
+```
+
+Payload gồm hai ID và bỏ trường SSE `id` để dành trường này cho ID thông báo `match.created`. Tín hiệu chỉ báo client gọi API đọc tin bằng `after`. Khi nhận tín hiệu có `message_id` lớn hơn ID đã xử lý của match hiện tại, client đọc đủ các trang bằng `next_after`. Tín hiệu lặp hoặc cũ được bỏ qua theo ID. Nếu thiết bị đã hiển thị tin từ phản hồi `POST`, dùng ID để loại trùng khi đồng bộ và chỉ cập nhật cursor sau khi xử lý trang REST.
+
+Khi kết nối lại, mở stream rồi gọi REST từ cursor đã lưu, kể cả khi chưa có tín hiệu mới. Các tín hiệu đến trong lúc tải backlog sẽ được xử lý sau khi lưu cursor của trang cuối. SSE hoạt động best-effort trên một instance. Nếu JWT hết hạn, lấy access token mới trước khi kết nối lại. Nếu API chat trả `403` hay `404`, dừng đồng bộ cuộc trò chuyện đó. [Giới hạn SSE](T23-Notification-Stream.md)
+
+Chạy [client ví dụ](../examples/chat_sse_recovery.py) từ `heartlink/` bằng Python 3.9 trở lên. Ví dụ dùng `HEARTLINK_ACCESS_TOKEN` từ biến môi trường và in từng tin đọc qua REST dưới dạng JSON. Dùng `--after` để khôi phục cursor khi khởi động lại tiến trình, hoặc `--base-url http://127.0.0.1:8082` khi dùng cổng Docker Compose mặc định.
+
+```powershell
+python examples\chat_sse_recovery.py --match-id 42 --after 124
+python -B -m unittest discover -s examples -p test_chat_sse_recovery.py
+```
+
 ## Quyền truy cập
 
 Cả hai API yêu cầu JWT và người dùng tồn tại. Người ngoài match nhận `403 MATCH_FORBIDDEN`; thành viên của match đã huỷ hoặc match không tồn tại nhận `404 MATCH_NOT_FOUND`. Huỷ match giữ lịch sử trong DB nhưng chặn gửi/đọc mới. Request đọc đã được chấp nhận trước khi unmatch có thể vẫn hoàn tất.
 
-Client có thể tải lịch sử khi mở chat rồi dùng `after` để polling tin mới. Gửi lại POST tạo một tin nhắn mới. Client hiển thị nội dung dưới dạng văn bản thuần.
+Client có thể dùng `after` để polling tin mới khi không mở SSE. Gửi lại POST tạo một tin nhắn mới. Client hiển thị nội dung dưới dạng văn bản thuần.
 
 ## Kiểm tra
 

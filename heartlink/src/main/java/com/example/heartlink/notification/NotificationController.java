@@ -47,9 +47,10 @@ public class NotificationController {
     }
 
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    @Operation(summary = "Live notification stream", description = "Authenticated SSE. Event name: match.created; "
-            + "event ID: notification ID; data: {notification_id, match_id}. Ends when the JWT expires. "
-            + "Live events only; use history after reconnecting. Multiple devices are supported.")
+    @Operation(summary = "Live notification and chat hint stream", description = "Authenticated SSE. "
+            + "match.created has a notification ID and data {notification_id, match_id}. "
+            + "message.created has data {match_id, message_id} and omits the SSE id field. "
+            + "Ends when the JWT expires. Reconnect and recover changes through REST. Multiple devices are supported.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "SSE connection"),
             @ApiResponse(responseCode = "401", description = "Missing/invalid token or user", content = @Content),
