@@ -12,6 +12,20 @@ import shutil
 import statistics
 
 
+def canonicalize(destination):
+    """Use LF for Git text files so manifest hashes survive Windows/Linux checkout."""
+    for path in destination.iterdir():
+        if path.suffix in (".json", ".csv"):
+            path.write_bytes(path.read_bytes().replace(b"\r\n",b"\n"))
+    hashes = {}
+    for path in destination.iterdir():
+        if path.name=="evidence_manifest.json":
+            continue
+        with path.open("rb") as file:
+            hashes[path.name]=hashlib.file_digest(file,"sha256").hexdigest()
+    (destination/"evidence_manifest.json").write_text(json.dumps(hashes,indent=2)+"\n",newline="\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
@@ -83,11 +97,7 @@ def main():
                                    for key in ("p95_ms","successful_rps")}
         comparison.append(result)
     (args.destination/"comparison.json").write_text(json.dumps(comparison,indent=2)+"\n")
-    hashes = {}
-    for path in args.destination.iterdir():
-        with path.open("rb") as file:
-            hashes[path.name]=hashlib.file_digest(file,"sha256").hexdigest()
-    (args.destination/"evidence_manifest.json").write_text(json.dumps(hashes,indent=2)+"\n")
+    canonicalize(args.destination)
     print(json.dumps({"validated_requests":len(rows),"summary_rows":len(summary),
                       "destination":str(args.destination),"comparison":comparison},indent=2))
 
