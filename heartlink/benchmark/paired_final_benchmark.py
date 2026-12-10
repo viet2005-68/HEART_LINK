@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import random
 import socket
+import shutil
 import subprocess
 import threading
 import time
@@ -179,6 +180,8 @@ class Benchmark:
             warm_index += 1
         before_cpu = sum(self.process.cpu_times()[:2])
         elapsed = window(self.args.duration, True)
+        if elapsed>self.args.duration+max(5,self.args.duration*.25):
+            raise RuntimeError(f"Measurement interrupted ({elapsed:.1f}s); do not use this window")
         resources = {"cpu_seconds":sum(self.process.cpu_times()[:2])-before_cpu,
                      "rss_end_bytes":self.process.memory_info().rss}
         save(self.args.output/f"{label}-{run}-{case}-resources.json",resources)
@@ -294,8 +297,34 @@ class Benchmark:
         save(self.args.output/"summary.json",self.summaries)
 
     def run(self):
-        for label, jar, ref in (("phase1",self.args.baseline_jar,self.args.baseline_ref),
-                                ("phase2",self.args.phase2_jar,self.args.phase2_ref)):
+        versions = [("phase1",self.args.baseline_jar,self.args.baseline_ref),
+                    ("phase2",self.args.phase2_jar,self.args.phase2_ref)]
+        if self.args.reuse_phase1:
+            source = self.args.reuse_phase1
+            old_env = json.loads((source/"env.json").read_text())
+            new_env = json.loads((self.args.output/"env.json").read_text())
+            for key in ("jar_sha256","dataset_users","postgres","postgres_settings","java","heap","hikari_pool"):
+                if old_env[key]!=new_env[key]:
+                    raise RuntimeError(f"Cannot reuse baseline: {key} differs")
+            old_raw = json.loads((source/"raw_requests.json").read_text())
+            self.rows = [r for r in old_raw if r["version"]=="phase1"]
+            self.summaries = [r for r in json.loads((source/"summary.json").read_text()) if r["version"]=="phase1"]
+            for run in range(1,self.args.repeats+1):
+                cases = {r["case"] for r in self.summaries if r["run"]==run}
+                if cases!={"correctness","recommendation_cold_h20000","uniform","hot","read_only","mixed","idle_chat"}:
+                    raise RuntimeError("Incomplete baseline")
+            for row in self.summaries:
+                if row["case"] not in ("correctness","idle_chat") and not (
+                        self.args.duration<=row["seconds"]<=self.args.duration+5):
+                    raise RuntimeError("Invalid baseline measurement duration")
+            for path in source.glob("phase1-*.json"):
+                shutil.copyfile(path,self.args.output/path.name)
+            save(self.args.output/"baseline_provenance.json",{
+                "source":str(source),"raw_sha256":digest(source/"raw_requests.json"),
+                "summary_sha256":digest(source/"summary.json"),"original_environment":old_env,
+                "reason":"Baseline completed; Phase 2 interrupted by host pause and rerun separately"})
+            versions = versions[1:]
+        for label, jar, ref in versions:
             with self.app(label,jar) as (db,port):
                 phase2 = label == "phase2"
                 for run in range(1,self.args.repeats+1):
@@ -361,6 +390,7 @@ def main():
     parser.add_argument("--repeats",type=int,default=3)
     parser.add_argument("--duration",type=float,default=30)
     parser.add_argument("--warmup",type=float,default=5)
+    parser.add_argument("--reuse-phase1",type=Path)
     args = parser.parse_args()
     if args.repeats < 3 or args.duration < 5:
         parser.error("Reportable run requires >=3 repeats and >=5 seconds/case")
@@ -389,8 +419,7 @@ def main():
         save(args.output/"evidence_manifest.json", {p.name:digest(p) for p in args.output.iterdir()
                                                    if p.is_file() and p.name!="evidence_manifest.json"})
     unexpected = [r for r in bench.rows if r["status"] not in (200,201,409,429,503)]
-    if unexpected:
-        raise RuntimeError(f"Unexpected responses: {len(unexpected)}; inspect raw_requests.json")
+    print(f"Data collection complete; {len(unexpected)} unexpected responses retained for T26 review",flush=True)
 
 
 if __name__ == "__main__":

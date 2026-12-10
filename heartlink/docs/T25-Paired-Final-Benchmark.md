@@ -48,6 +48,13 @@ connections and the entire Maven gate passed before starting final measurements.
 The first 50,000-user final attempt exhausted a worker's unique write fixture;
 it was also excluded. Both versions were restarted with the same 200,000-user
 dataset, allocating 20,000 unique actors per worker.
+The host later paused during Phase 2: a nominal 30s resume case took 3346s.
+All Phase 2 measurements from that interrupted process were excluded. The three
+completed Phase 1 repetitions were retained after checking their case coverage
+and 30–35s measurement durations. Phase 2 was rerun in a fresh database with the
+same jars, dataset and environment. `baseline_provenance.json` preserves original
+environment and input hashes; this interrupted schedule increases the host-drift
+limitation and is not a randomized crossover experiment.
 
 Each correctness repetition requires 3,000 HTTP requests (2,000 HTTP 201 and
 1,000 duplicate HTTP 409), exactly 2,000 swipes, 1,000 new matches and 2,000
@@ -64,7 +71,8 @@ Commands and prerequisites are in [benchmark README](../benchmark/README.md).
 The final portable bundle is placed at `benchmark/results/t25-final/` and retains
 compressed raw requests, per-run summary, environment/jar hashes, SQL plans,
 resource counters, invariants, chat delays and an evidence hash manifest.
-Uncompressed output/application logs remain in `target/t25-final-v2/`.
+Uncompressed final output remains in `target/t25-final-complete/`. Original
+baseline application logs remain in `target/t25-final-v2/`.
 
 The bundle's `comparison.json` contains medians of the three runs; it is
 measurement input for T26 rather than a production SLA. `summary.json` preserves
