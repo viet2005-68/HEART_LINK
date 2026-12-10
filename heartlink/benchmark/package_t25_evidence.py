@@ -1,0 +1,67 @@
+"""Validate T25 raw/summary reconciliation, then preserve a portable evidence bundle."""
+import argparse
+from collections import Counter
+import gzip
+import hashlib
+import json
+import math
+from pathlib import Path
+import shutil
+import statistics
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source",type=Path)
+    parser.add_argument("destination",type=Path)
+    args = parser.parse_args()
+    manifest = json.loads((args.source/"evidence_manifest.json").read_text())
+    for name, expected in manifest.items():
+        with (args.source/name).open("rb") as file:
+            assert hashlib.file_digest(file,"sha256").hexdigest()==expected, name
+    rows = json.loads((args.source/"raw_requests.json").read_text())
+    summary = json.loads((args.source/"summary.json").read_text())
+    for item in summary:
+        raw = [r for r in rows if all(r[k]==item[k] for k in ("version","run","case","kind"))]
+        assert len(raw)==item["requests"]
+        assert dict(Counter(str(r["status"]) for r in raw))==item["status_counts"]
+        latency = sorted(r["latency_ms"] for r in raw)
+        assert latency[math.ceil(.95*len(latency))-1]==item["p95_ms"]
+        assert not any(r["status"] not in (200,201,409,429,503) for r in raw)
+    expected = {"correctness","recommendation_cold_h20000","uniform","hot","read_only","mixed","idle_chat"}
+    for version in ("phase1","phase2"):
+        for run in (1,2,3):
+            actual = {r["case"] for r in summary if r["version"]==version and r["run"]==run}
+            assert actual==expected|({"recommendation_resume_h20000"} if version=="phase2" else set())
+            proof = json.loads((args.source/f"{version}-{run}-invariants.json").read_text())
+            assert proof["counts"]=="2000|1000|2000|0"
+            chat = json.loads((args.source/f"{version}-{run}-chat.json").read_text())
+            assert chat["sent"]==chat["received"]==10 and not chat["errors"]
+    args.destination.mkdir(parents=True,exist_ok=False)
+    for path in args.source.iterdir():
+        if path.suffix==".json" and path.name not in ("raw_requests.json","evidence_manifest.json"):
+            shutil.copyfile(path,args.destination/path.name)
+    with (args.destination/"raw_requests.json.gz").open("wb") as output:
+        with gzip.GzipFile(fileobj=output,mode="wb",mtime=0) as compressed:
+            compressed.write((args.source/"raw_requests.json").read_bytes())
+    comparison = []
+    for case, kind in sorted({(r["case"],r["kind"]) for r in summary}):
+        result = {"case":case,"kind":kind}
+        for version in ("phase1","phase2"):
+            group = [r for r in summary if r["version"]==version and r["case"]==case and r["kind"]==kind]
+            if group:
+                result[version] = {key:statistics.median(r[key] for r in group)
+                                   for key in ("p95_ms","successful_rps")}
+        comparison.append(result)
+    (args.destination/"comparison.json").write_text(json.dumps(comparison,indent=2)+"\n")
+    hashes = {}
+    for path in args.destination.iterdir():
+        with path.open("rb") as file:
+            hashes[path.name]=hashlib.file_digest(file,"sha256").hexdigest()
+    (args.destination/"evidence_manifest.json").write_text(json.dumps(hashes,indent=2)+"\n")
+    print(json.dumps({"validated_requests":len(rows),"summary_rows":len(summary),
+                      "destination":str(args.destination),"comparison":comparison},indent=2))
+
+
+if __name__=="__main__":
+    main()

@@ -307,10 +307,22 @@ class Benchmark:
                     path = "/api/v1/recommendations?limit=20"
                     self.timed(label,run,"recommendation_cold_h20000",port,
                                lambda w,i:(3,path,None,"read"))
+                    code, page = self.request(port,path,3)
+                    ids = [p["id"] for p in page["items"]]
+                    if code != 200 or len(ids)!=20 or any(uid==3 or 4<=uid<=20003 for uid in ids):
+                        raise RuntimeError("Recommendation correctness failed")
                     if phase2:
-                        cursor = self.request(port,path,3)[1]["next_cursor"]
+                        cursor = page["next_cursor"]
                         self.timed(label,run,"recommendation_resume_h20000",port,
                                    lambda w,i:(3,path+"&cursor="+cursor,None,"read"))
+                        code, resumed = self.request(port,path+"&cursor="+cursor,3)
+                        if code!=200 or any(p["id"]<=ids[-1] for p in resumed["items"]):
+                            raise RuntimeError("Resume result failed ordered-page validation")
+                        resume_sql = f"SELECT u.id,u.name,u.bio FROM users u WHERE u.id>{ids[-1]} " + \
+                            f"AND u.id<>3 AND NOT EXISTS(SELECT 1 FROM swipes s WHERE s.swiper_id=3 " + \
+                            f"AND s.target_id>{ids[-1]} AND s.target_id=u.id) ORDER BY u.id LIMIT 21"
+                        save(self.args.output/f"{label}-{run}-resume-plan.json",json.loads(
+                            self.sql(db,"EXPLAIN(ANALYZE,BUFFERS,FORMAT JSON) "+resume_sql)))
                     projection = "u.id,u.name,u.bio" if phase2 else "u.*"
                     query = f"SELECT {projection} FROM users u WHERE u.id<>3 AND NOT EXISTS " + \
                         "(SELECT 1 FROM swipes s WHERE s.swiper_id=3 AND s.target_id=u.id) ORDER BY u.id LIMIT 21"
@@ -326,7 +338,7 @@ class Benchmark:
                             user = 5000+w*5000+i
                             target = 49000 if case != "uniform" else 49000+i%1000
                             return user,"/api/v1/swipes",{"target_id":target,"action":"like"},"swipe"
-                        self.timed(label,run,case,port,operation,8)
+                        self.timed(label,run,case,port,operation,4 if case=="read_only" else 8)
                     self.reset(db,phase2)
                     self.chat(db,port,label,run,phase2)
 
@@ -357,6 +369,9 @@ def main():
     manifest = {"seed":SEED,"platform":platform.platform(),"python":platform.python_version(),
         "cpu_count":os.cpu_count(),"memory_bytes":psutil.virtual_memory().total,
         "psutil_version":psutil.__version__,"postgres":bench.sql("postgres","SELECT version();"),
+        "postgres_settings":{k:bench.sql("postgres","SHOW "+k) for k in
+                             ("max_connections","shared_buffers","synchronous_commit")},
+        "dataset_users":50000,"correctness_pairs_per_run":1000,"measured_workers":8,
         "java":subprocess.check_output(["java","-version"],stderr=subprocess.STDOUT,text=True),
         "arguments":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},
         "jar_sha256":{"phase1":digest(args.baseline_jar),"phase2":digest(args.phase2_jar)},

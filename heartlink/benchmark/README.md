@@ -1,5 +1,60 @@
 # Heartlink benchmark baseline
 
+## T25 final paired local run
+
+`paired_final_benchmark.py` runs two prebuilt application jars sequentially against
+separate generated `heartlink_t25_*` databases on a dedicated PostgreSQL instance.
+It resets only databases it creates. Requirements: Java 21, Python with `psutil`,
+and PostgreSQL `psql`. Install `psutil` if needed with `python -m pip install psutil`.
+
+Build the baseline from the pinned `6703b4fe7c33d319a0eb9154033e9719d3e48974`
+archive and Phase 2 from `72e0eddf2dff25fb04bb4fa8c469a5214f6a995e`. Use
+`mvn -B -DskipTests package` in each checkout. Run `mvn -B verify` separately
+before measurement; concurrent testing invalidates the performance comparison.
+
+From `heartlink/` (adapt executable paths on Windows):
+
+```powershell
+python benchmark/paired_final_benchmark.py `
+  --baseline-jar target/t25-phase1/heartlink/target/heartlink-0.0.1-SNAPSHOT.jar `
+  --phase2-jar target/heartlink-0.0.1-SNAPSHOT.jar `
+  --baseline-ref 6703b4fe7c33d319a0eb9154033e9719d3e48974 `
+  --phase2-ref 72e0eddf2dff25fb04bb4fa8c469a5214f6a995e `
+  --psql 'C:\Program Files\PostgreSQL\17\bin\psql.exe' `
+  --duration 30 --warmup 5 --repeats 3 --output target/t25-final
+
+python benchmark/package_t25_evidence.py target/t25-final benchmark/results/t25-final
+```
+
+The output path must not already exist. Password authentication uses the caller's
+`PGPASSWORD`/`.pgpass`; the disposable local cluster used for the recorded run
+allows loopback trust. The application uses only a disposable fixture JWT secret.
+
+The workload uses 50,000 users; 1,000 reciprocal pairs plus duplicate requests;
+cold recommendation with 20,000 historical swipes; Phase 2 cursor resumption;
+uniform/hot swipe; read-only/mixed chat; and 20 chat consumers polling every 2s
+versus 20 SSE connections. Ten messages per run measure POST-start-to-observation
+latency. SSE teardown waiting is excluded from the observation interval.
+
+Rate limiting is disabled for both versions as an explicit throughput ablation.
+Phase 2 admission remains enabled (8), Hikari pool is 10, heap is 128/512 MB.
+This does not benchmark production quotas. The client is closed-loop and shares
+the Windows host with application and DB. CPU/RSS counters cover the Java app,
+not PostgreSQL or the load generator. Database reset/ANALYZE does not flush caches;
+"cold" means API without cursor, not a cold OS/DB cache. SQL plans are equivalent
+hand-written SQL, not intercepted Hibernate SQL. Phase 1 has no cursor-resume API.
+
+Each timed route has >=5s warm-up and >=30s measurement in the final run; shorter
+arguments are labelled `pilot_only`. Idle chat is a separate approximately 6s
+functional/idle-request experiment, not a 30s throughput experiment. Successful
+RPS excludes 409/429/503. Raw records retain status and response class.
+
+`package_t25_evidence.py` verifies source hashes, reconciles every summary with
+raw request counts/status/p95, requires all six correctness/chat proofs, then
+compresses raw requests and emits a portable SHA-256 manifest. It does not turn
+failed or incomplete measurements into a successful result. Run parameters and
+environment limitations are preserved in `env.json`.
+
 This directory contains the reproducible workload used by Phase 2 tasks T01 and T02.
 The benchmark is intended to compare Phase 1 and Phase 2 on the same source
 revision, runtime settings, dataset shape, random trace, and response classes.
