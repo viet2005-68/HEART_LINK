@@ -1,0 +1,114 @@
+[
+  {
+    "case": "correctness",
+    "kind": "swipe",
+    "phase1": {
+      "p95_ms": 17.37709999724757,
+      "successful_rps": 810.9962659288835
+    },
+    "phase2": {
+      "p95_ms": 10.949299998173956,
+      "successful_rps": 701.3993794379431
+    }
+  },
+  {
+    "case": "hot",
+    "kind": "swipe",
+    "phase1": {
+      "p95_ms": 34.12399999797344,
+      "successful_rps": 423.7252029065723
+    },
+    "phase2": {
+      "p95_ms": 8.252700004959479,
+      "successful_rps": 1404.4276845706318
+    }
+  },
+  {
+    "case": "idle_chat",
+    "kind": "poll",
+    "phase1": {
+      "p95_ms": 14.215500006685033,
+      "successful_rps": 12.973362103713468
+    }
+  },
+  {
+    "case": "idle_chat",
+    "kind": "send",
+    "phase1": {
+      "p95_ms": 25.905099995725323,
+      "successful_rps": 1.6216702629641835
+    },
+    "phase2": {
+      "p95_ms": 33.099699998274446,
+      "successful_rps": 1.603690669558802
+    }
+  },
+  {
+    "case": "mixed",
+    "kind": "chat_read",
+    "phase1": {
+      "p95_ms": 19.642600003862754,
+      "successful_rps": 770.2920946890861
+    },
+    "phase2": {
+      "p95_ms": 6.816799999796785,
+      "successful_rps": 937.1654124200351
+    }
+  },
+  {
+    "case": "mixed",
+    "kind": "swipe",
+    "phase1": {
+      "p95_ms": 26.79080000234535,
+      "successful_rps": 449.95643971713304
+    },
+    "phase2": {
+      "p95_ms": 10.08699999511009,
+      "successful_rps": 551.0406048574602
+    }
+  },
+  {
+    "case": "read_only",
+    "kind": "chat_read",
+    "phase1": {
+      "p95_ms": 23.07880000444129,
+      "successful_rps": 632.6299665391163
+    },
+    "phase2": {
+      "p95_ms": 17.578500002855435,
+      "successful_rps": 865.719035070059
+    }
+  },
+  {
+    "case": "recommendation_cold_h20000",
+    "kind": "read",
+    "phase1": {
+      "p95_ms": 30.968099999881815,
+      "successful_rps": 308.7365434756577
+    },
+    "phase2": {
+      "p95_ms": 24.40250000654487,
+      "successful_rps": 374.5592317246676
+    }
+  },
+  {
+    "case": "recommendation_resume_h20000",
+    "kind": "read",
+    "phase2": {
+      "p95_ms": 17.690799999400042,
+      "successful_rps": 793.9369046185832
+    }
+  },
+  {
+    "case": "uniform",
+    "kind": "swipe",
+    "phase1": {
+      "p95_ms": 7.881099998485297,
+      "successful_rps": 1630.336939133762
+    },
+    "phase2": {
+      "p95_ms": 10.492900000826921,
+      "successful_rps": 1081.6169717831217
+    }
+  }
+]

@@ -1,5 +1,48 @@
 # T25 — Paired final benchmark
 
+- [x] T25: workload runner, three repetitions per version, raw evidence and validation.
+- [ ] T26: final performance gate interpretation and conclusions.
+
+## Recorded results (10 December 2026)
+
+The bundle contains **944,810 request records and 54 summary rows**, independently
+reconciled with raw counts, HTTP status distributions and p95 calculations.
+All six correctness runs met `2000 swipes / 1000 new matches / 2000 notifications / 0 missing pairs`.
+All six chat runs observed 10/10 messages without consumer errors.
+
+Median of the three runs (not a single pooled percentile):
+
+| Workload | Phase 1 successful RPS | Phase 2 successful RPS | Phase 1 p95 ms | Phase 2 p95 ms |
+|---|---:|---:|---:|---:|
+| Recommendation, no cursor, H=20,000 | 308.74 | 374.56 | 30.97 | 24.40 |
+| Recommendation resume, H=20,000 | Not supported | 793.94 | Not supported | 17.69 |
+| Uniform swipe | 1630.34 | 1081.62 | 7.88 | 10.49 |
+| Hot-profile swipe | 423.73 | 1404.43 | 34.12 | 8.25 |
+| Mixed chat read | 770.29 | 937.17 | 19.64 | 6.82 |
+| Mixed swipe | 449.96 | 551.04 | 26.79 | 10.09 |
+| Read-only chat | 632.63 | 865.72 | 23.08 | 17.58 |
+
+Hot-profile throughput increased in this local run, while uniform throughput
+decreased. Both observations are retained; this is not evidence that every route
+improved. The interrupted schedule and shared-host client limit causal claims.
+
+Per-run p95 POST-start-to-observation delay: Phase 1 **2041.57 / 2008.82 / 2023.64 ms**;
+Phase 2 **79.74 / 33.07 / 31.14 ms**. Phase 1 observes polled content; Phase 2 observes
+an SSE hint. Phase 2 generates zero idle polls in the experiment but a real client
+still performs REST fetch/recovery when needed.
+
+**One transport exception is retained:** Phase 1 run 1, uniform swipe, `URLError`
+(`status=0`); no additional unexpected responses occurred. It is excluded from
+successful RPS and preserved in `response_audit.json`. Its cause is unconfirmed.
+Completing T25 data collection does not mark all T26 performance gates passed.
+
+Portable evidence: [manifest](../benchmark/results/t25-final/evidence_manifest.json),
+[summary CSV](../benchmark/results/t25-final/summary.csv),
+[status counts](../benchmark/results/t25-final/status_counts.csv),
+[compressed raw requests](../benchmark/results/t25-final/raw_requests.json.gz),
+[verification](../benchmark/results/t25-final/verification.json),
+[transport audit](../benchmark/results/t25-final/response_audit.json).
+
 ## Scope
 
 This task supplies reproducible measurements and raw evidence for T26. It adds
@@ -48,7 +91,8 @@ connections and the entire Maven gate passed before starting final measurements.
 The first 50,000-user final attempt exhausted a worker's unique write fixture;
 it was also excluded. Both versions were restarted with the same 200,000-user
 dataset, allocating 20,000 unique actors per worker.
-The host later paused during Phase 2: a nominal 30s resume case took 3346s.
+During Phase 2, a nominal 30s resume case took 3346s after a long scheduling/clock
+interruption. The exact OS-level cause was not diagnosed.
 All Phase 2 measurements from that interrupted process were excluded. The three
 completed Phase 1 repetitions were retained after checking their case coverage
 and 30–35s measurement durations. Phase 2 was rerun in a fresh database with the
@@ -93,5 +137,9 @@ each repetition and its status distribution.
   audit of every orphan/FK or a replacement for rollback and authorization tests.
 - Idle push timing covers one recipient and ten messages per run; it does not
   prove 1,000-connection capacity or replace T24 lifecycle/T30 full acceptance.
+- Chat timing starts before POST: Phase 1 observes message content on the next
+  poll, Phase 2 observes the SSE hint. Fetching content after that hint is not
+  included in the delay or request reduction; zero idle polls does not mean zero
+  REST requests in a real recovery client.
 - Final performance gate interpretation and conclusions remain **T26**. Retention,
   restore, final HTTP/SSE acceptance and release staging remain T27–T32.
