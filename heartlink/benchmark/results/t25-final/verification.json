@@ -1,0 +1,8 @@
+{
+  "command": "mvn -B verify",
+  "unit_tests": 73,
+  "integration_tests": 61,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0
+}

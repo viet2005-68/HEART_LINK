@@ -1,5 +1,79 @@
 # Heartlink benchmark baseline
 
+## T25 final paired local run
+
+`paired_final_benchmark.py` runs two prebuilt application jars sequentially against
+separate generated `heartlink_t25_*` databases on a dedicated PostgreSQL instance.
+It resets only databases it creates. Requirements: Java 21, Python with `psutil`,
+and PostgreSQL `psql`. Install `psutil` if needed with `python -m pip install psutil`.
+
+Build the baseline from the pinned `6703b4fe7c33d319a0eb9154033e9719d3e48974`
+archive and Phase 2 from `72e0eddf2dff25fb04bb4fa8c469a5214f6a995e`. Use
+`mvn -B -DskipTests package` in each checkout. Run `mvn -B verify` separately
+before measurement; concurrent testing invalidates the performance comparison.
+
+From `heartlink/` (adapt executable paths on Windows):
+
+```powershell
+# For a fresh disposable local PostgreSQL cluster (initialization only once):
+& 'C:\Program Files\PostgreSQL\17\bin\initdb.exe' -D target/t25-postgres-data `
+  -U postgres -A trust --encoding=UTF8 --locale=C
+& 'C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe' -D target/t25-postgres-data `
+  -l target/t25-postgres.log -o '-h 127.0.0.1 -p 55432 -c max_connections=300' -w start
+& 'C:\Program Files\PostgreSQL\17\bin\createdb.exe' -h 127.0.0.1 -p 55432 -U postgres heartlink_test
+mvn -B verify
+
+python benchmark/paired_final_benchmark.py `
+  --baseline-jar target/t25-phase1/heartlink/target/heartlink-0.0.1-SNAPSHOT.jar `
+  --phase2-jar target/heartlink-0.0.1-SNAPSHOT.jar `
+  --baseline-ref 6703b4fe7c33d319a0eb9154033e9719d3e48974 `
+  --phase2-ref 72e0eddf2dff25fb04bb4fa8c469a5214f6a995e `
+  --psql 'C:\Program Files\PostgreSQL\17\bin\psql.exe' `
+  --duration 30 --warmup 5 --repeats 3 --output target/t25-final-v2
+
+python benchmark/package_t25_evidence.py target/t25-final-v2 benchmark/results/t25-final `
+  --verification-log target/t25-verify-final.log
+```
+
+The output path must not already exist. Password authentication uses the caller's
+`PGPASSWORD`/`.pgpass`; the disposable local cluster used for the recorded run
+allows loopback trust. The application uses only a disposable fixture JWT secret.
+
+The workload uses 200,000 users; 1,000 reciprocal pairs plus duplicate requests;
+cold recommendation with 20,000 historical swipes; Phase 2 cursor resumption;
+uniform/hot swipe; read-only/mixed chat; and 20 chat consumers polling every 2s
+versus 20 SSE connections. Ten messages per run measure POST-start-to-observation
+latency. SSE teardown waiting is excluded from the observation interval.
+
+Rate limiting is disabled for both versions as an explicit throughput ablation.
+Phase 2 admission remains enabled (8), Hikari pool is 10, heap is 128/512 MB.
+This does not benchmark production quotas. The client is closed-loop and shares
+the Windows host with application and DB. CPU/RSS counters cover the Java app,
+not PostgreSQL or the load generator. Database reset/ANALYZE does not flush caches;
+"cold" means API without cursor, not a cold OS/DB cache. SQL plans are equivalent
+hand-written SQL, not intercepted Hibernate SQL. Phase 1 has no cursor-resume API.
+
+Each timed route has >=5s warm-up and >=30s measurement in the final run; shorter
+arguments are labelled `pilot_only`. Idle chat is a separate approximately 6s
+functional/idle-request experiment, not a 30s throughput experiment. Successful
+RPS excludes 409/429/503. Raw records retain status and response class.
+
+`package_t25_evidence.py` verifies source hashes, reconciles every summary with
+raw request counts/status/p95, requires all six correctness/chat proofs, then
+compresses raw requests and emits a portable SHA-256 manifest. It does not turn
+failed or incomplete measurements into a successful result. Run parameters and
+environment limitations are preserved in `env.json`.
+
+If Phase 2 is interrupted after all three Phase 1 repetitions complete, rerun
+with the same arguments plus `--reuse-phase1 <previous-output>` and a fresh
+`--output <new-output>` directory. Reuse validates jar hashes, runtime/database
+settings, dataset size, case coverage and baseline window durations. It retains
+the baseline provenance instead of mixing incomplete Phase 2 cases. Interruptions
+which stretch a measurement window beyond its allowed duration fail explicitly.
+Any transport errors are retained and audited; collecting a complete dataset
+does not declare the performance gates passed. For the recorded run, the source
+baseline is `target/t25-final-v2` and final output is `target/t25-final-complete`.
+
 This directory contains the reproducible workload used by Phase 2 tasks T01 and T02.
 The benchmark is intended to compare Phase 1 and Phase 2 on the same source
 revision, runtime settings, dataset shape, random trace, and response classes.

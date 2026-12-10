@@ -1,0 +1,18 @@
+{
+  "unexpected_requests": 1,
+  "details": [
+    {
+      "version": "phase1",
+      "run": 1,
+      "case": "uniform",
+      "kind": "swipe",
+      "worker": 2,
+      "index": 483,
+      "status": 0,
+      "error": "URLError",
+      "latency_ms": 1.2694000033661723,
+      "response_class": "timeout_or_exception"
+    }
+  ],
+  "interpretation": "Data collection complete; unexpected responses require T26 review, not a passing performance gate"
+}

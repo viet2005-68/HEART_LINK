@@ -1,0 +1,4 @@
+*.json text eol=lf
+*.csv text eol=lf
+*.gz binary
+.gitattributes text eol=lf
