@@ -1,0 +1,86 @@
+# T25 — Paired final benchmark
+
+## Scope
+
+This task supplies reproducible measurements and raw evidence for T26. It adds
+no application behavior. Baseline: `6703b4fe7c33d319a0eb9154033e9719d3e48974`;
+Phase 2: `72e0eddf2dff25fb04bb4fa8c469a5214f6a995e` (includes T22 and T24).
+Both jars were built from those revisions with Java 21.
+
+## Workload and isolation
+
+- Dedicated disposable PostgreSQL 17.4 cluster on loopback port 55432; the
+  existing PostgreSQL service at 5432 was left running unchanged.
+- Windows 11, 16 logical CPUs, approximately 16 GB RAM; application, database
+  and Python client share the machine.
+- Java 21.0.8; heap 128–512 MB; Hikari maximum pool 10 in both versions.
+- PostgreSQL: `shared_buffers=128MB`, `max_connections=300`, synchronous commit on.
+- Each version creates its own uniquely named database with 50,000 users.
+- Request seed `20261210`; correctness trace is shuffled deterministically.
+- Three repetitions, 5s route warm-up and 30s timed measurement per load case.
+- Recommendation: no cursor with H=20,000; Phase 2 additionally measures cursor
+  resumption. Cold means no API cursor, not empty OS/PostgreSQL caches.
+- Swipe: eight closed-loop clients; uniform targets over 1,000 IDs vs one hot
+  target. Targets are offered from the same deterministic per-worker sequence;
+  completed request counts differ because this is closed-loop, not fixed RPS.
+- Mixed: four chat readers plus four hot swipe clients; read-only uses the same
+  four chat readers. Application CPU time and end-of-window RSS are recorded.
+- Idle experiment: 20 chat pollers at 2s interval vs 20 SSE connections; ten
+  messages sent to one observed recipient. About 6s observation per repetition;
+  socket teardown waiting is excluded. It is separate from throughput tests.
+- Rate limit is disabled on both versions as an explicit performance ablation;
+  Phase 2 admission remains enabled at eight. Production quota behavior is not
+  inferred from these results.
+
+Only the generated databases are reset/dropped. No development or production
+database is modified. Test runs and final measurements execute sequentially.
+
+## Validation
+
+`mvn -B verify` completed successfully before the final measurements:
+**73 unit tests + 61 integration tests, zero failures/errors/skips**.
+The original accumulated report directory included old XML files; the counts
+above come from the current Maven log rather than summing stale reports.
+
+An initial pilot overlapped with tests and exhausted the cluster's initial
+100-connection limit. It was excluded. The cluster was restarted with 300
+connections and the entire Maven gate passed before starting final measurements.
+
+Each correctness repetition requires 3,000 HTTP requests (2,000 HTTP 201 and
+1,000 duplicate HTTP 409), exactly 2,000 swipes, 1,000 new matches and 2,000
+notifications, with zero matches missing either notification. Chat requires
+all ten messages observed without consumer errors. Recommendation checks reject
+self/already-swiped profiles and require ordered disjoint cursor continuation.
+
+`package_t25_evidence.py` verifies SHA-256 source hashes and independently
+reconciles counts, status classes and p95 against raw requests before packaging.
+
+## Evidence and reproduction
+
+Commands and prerequisites are in [benchmark README](../benchmark/README.md).
+The final portable bundle is placed at `benchmark/results/t25-final/` and retains
+compressed raw requests, per-run summary, environment/jar hashes, SQL plans,
+resource counters, invariants, chat delays and an evidence hash manifest.
+Uncompressed output/application logs remain in `target/t25-final/`.
+
+The bundle's `comparison.json` contains medians of the three runs; it is
+measurement input for T26 rather than a production SLA. `summary.json` preserves
+each repetition and its status distribution.
+
+## Limitations and remaining tasks
+
+- PostgreSQL 17 local results cannot be compared as identical to the old Kaggle
+  PostgreSQL 16 environment.
+- Phase 1 and Phase 2 run sequentially, with no alternating-version randomized
+  crossover; host load/thermal drift can still affect results.
+- The small payloads, synthetic JWTs and closed-loop Python client exclude
+  login/BCrypt cost, WAN latency and production user behavior.
+- Recommendation EXPLAIN files use equivalent hand-written SQL, not intercepted
+  Hibernate statements. Resume has no corresponding Phase 1 API.
+- CPU/RSS counters cover only the application; no whole-system energy/CPU claim.
+- Notification counts/missing-pair checks are exercised; this is not an exhaustive
+  audit of every orphan/FK or a replacement for rollback and authorization tests.
+- Idle push timing covers one recipient and ten messages per run; it does not
+  prove 1,000-connection capacity or replace T24 lifecycle/T30 full acceptance.
+- Final performance gate interpretation and conclusions remain **T26**. Retention,
+  restore, final HTTP/SSE acceptance and release staging remain T27–T32.

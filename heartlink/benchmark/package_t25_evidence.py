@@ -1,6 +1,7 @@
 """Validate T25 raw/summary reconciliation, then preserve a portable evidence bundle."""
 import argparse
 from collections import Counter
+import csv
 import gzip
 import hashlib
 import json
@@ -44,6 +45,15 @@ def main():
     with (args.destination/"raw_requests.json.gz").open("wb") as output:
         with gzip.GzipFile(fileobj=output,mode="wb",mtime=0) as compressed:
             compressed.write((args.source/"raw_requests.json").read_bytes())
+    with (args.destination/"summary.csv").open("w",newline="",encoding="utf-8") as file:
+        writer = csv.DictWriter(file,fieldnames=list(summary[0]))
+        writer.writeheader()
+        writer.writerows({**row,"status_counts":json.dumps(row["status_counts"])} for row in summary)
+    with (args.destination/"status_counts.csv").open("w",newline="",encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(["version","run","case","kind","status","requests"])
+        writer.writerows([r["version"],r["run"],r["case"],r["kind"],status,count]
+                         for r in summary for status,count in r["status_counts"].items())
     comparison = []
     for case, kind in sorted({(r["case"],r["kind"]) for r in summary}):
         result = {"case":case,"kind":kind}
