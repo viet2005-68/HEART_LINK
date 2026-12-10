@@ -57,7 +57,7 @@ class Benchmark:
         self.args = args
         self.rows = []
         self.summaries = []
-        self.tokens = {i: jwt(i) for i in range(1, 50001)}
+        self.tokens = {i: jwt(i) for i in range(1, 200001)}
 
     def sql(self, db, statement):
         result = subprocess.run([self.args.psql, "-X", "-qAt", "-v", "ON_ERROR_STOP=1",
@@ -126,8 +126,8 @@ class Benchmark:
             self.sql(db, """
                 INSERT INTO users(id,email,password_hash,name,bio,created_at)
                 SELECT id,'t25-'||id||'@example.test','unused','User '||id,'Fixture',now()
-                FROM generate_series(1,50000) id;
-                SELECT setval(pg_get_serial_sequence('users','id'),50000);
+                FROM generate_series(1,200000) id;
+                SELECT setval(pg_get_serial_sequence('users','id'),200000);
             """)
             yield db, port
         finally:
@@ -174,7 +174,7 @@ class Benchmark:
         while time.perf_counter()<until:
             user,path,body,_ = operation(0,0)
             if body is not None:
-                user,body = 47000+warm_index%1000,{"target_id":48001,"action":"pass"}
+                user,body = 190000+warm_index%1000,{"target_id":191001,"action":"pass"}
             self.request(port,path,user,body)
             warm_index += 1
         before_cpu = sum(self.process.cpu_times()[:2])
@@ -333,10 +333,10 @@ class Benchmark:
                         def operation(w,i):
                             if case == "read_only" or (case == "mixed" and w<4):
                                 return 1,"/api/v1/matches/1/messages",None,"chat_read"
-                            if i >= 5000:
+                            if i >= 20000:
                                 raise RuntimeError("Write trace exhausted; shorten duration")
-                            user = 5000+w*5000+i
-                            target = 49000 if case != "uniform" else 49000+i%1000
+                            user = 5000+w*20000+i
+                            target = 199000 if case != "uniform" else 199000+i%1000
                             return user,"/api/v1/swipes",{"target_id":target,"action":"like"},"swipe"
                         self.timed(label,run,case,port,operation,4 if case=="read_only" else 8)
                     self.reset(db,phase2)
@@ -371,7 +371,7 @@ def main():
         "psutil_version":psutil.__version__,"postgres":bench.sql("postgres","SELECT version();"),
         "postgres_settings":{k:bench.sql("postgres","SHOW "+k) for k in
                              ("max_connections","shared_buffers","synchronous_commit")},
-        "dataset_users":50000,"correctness_pairs_per_run":1000,"measured_workers":8,
+        "dataset_users":200000,"correctness_pairs_per_run":1000,"measured_workers":8,
         "java":subprocess.check_output(["java","-version"],stderr=subprocess.STDOUT,text=True),
         "arguments":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},
         "jar_sha256":{"phase1":digest(args.baseline_jar),"phase2":digest(args.phase2_jar)},

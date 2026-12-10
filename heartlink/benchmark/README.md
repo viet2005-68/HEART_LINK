@@ -21,16 +21,16 @@ python benchmark/paired_final_benchmark.py `
   --baseline-ref 6703b4fe7c33d319a0eb9154033e9719d3e48974 `
   --phase2-ref 72e0eddf2dff25fb04bb4fa8c469a5214f6a995e `
   --psql 'C:\Program Files\PostgreSQL\17\bin\psql.exe' `
-  --duration 30 --warmup 5 --repeats 3 --output target/t25-final
+  --duration 30 --warmup 5 --repeats 3 --output target/t25-final-v2
 
-python benchmark/package_t25_evidence.py target/t25-final benchmark/results/t25-final
+python benchmark/package_t25_evidence.py target/t25-final-v2 benchmark/results/t25-final
 ```
 
 The output path must not already exist. Password authentication uses the caller's
 `PGPASSWORD`/`.pgpass`; the disposable local cluster used for the recorded run
 allows loopback trust. The application uses only a disposable fixture JWT secret.
 
-The workload uses 50,000 users; 1,000 reciprocal pairs plus duplicate requests;
+The workload uses 200,000 users; 1,000 reciprocal pairs plus duplicate requests;
 cold recommendation with 20,000 historical swipes; Phase 2 cursor resumption;
 uniform/hot swipe; read-only/mixed chat; and 20 chat consumers polling every 2s
 versus 20 SSE connections. Ten messages per run measure POST-start-to-observation

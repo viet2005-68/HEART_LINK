@@ -15,7 +15,7 @@ Both jars were built from those revisions with Java 21.
   and Python client share the machine.
 - Java 21.0.8; heap 128–512 MB; Hikari maximum pool 10 in both versions.
 - PostgreSQL: `shared_buffers=128MB`, `max_connections=300`, synchronous commit on.
-- Each version creates its own uniquely named database with 50,000 users.
+- Each version creates its own uniquely named database with 200,000 users.
 - Request seed `20261210`; correctness trace is shuffled deterministically.
 - Three repetitions, 5s route warm-up and 30s timed measurement per load case.
 - Recommendation: no cursor with H=20,000; Phase 2 additionally measures cursor
@@ -45,6 +45,9 @@ above come from the current Maven log rather than summing stale reports.
 An initial pilot overlapped with tests and exhausted the cluster's initial
 100-connection limit. It was excluded. The cluster was restarted with 300
 connections and the entire Maven gate passed before starting final measurements.
+The first 50,000-user final attempt exhausted a worker's unique write fixture;
+it was also excluded. Both versions were restarted with the same 200,000-user
+dataset, allocating 20,000 unique actors per worker.
 
 Each correctness repetition requires 3,000 HTTP requests (2,000 HTTP 201 and
 1,000 duplicate HTTP 409), exactly 2,000 swipes, 1,000 new matches and 2,000
@@ -61,7 +64,7 @@ Commands and prerequisites are in [benchmark README](../benchmark/README.md).
 The final portable bundle is placed at `benchmark/results/t25-final/` and retains
 compressed raw requests, per-run summary, environment/jar hashes, SQL plans,
 resource counters, invariants, chat delays and an evidence hash manifest.
-Uncompressed output/application logs remain in `target/t25-final/`.
+Uncompressed output/application logs remain in `target/t25-final-v2/`.
 
 The bundle's `comparison.json` contains medians of the three runs; it is
 measurement input for T26 rather than a production SLA. `summary.json` preserves
