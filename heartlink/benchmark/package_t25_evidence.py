@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import statistics
 
@@ -15,6 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
     parser.add_argument("destination",type=Path)
+    parser.add_argument("--verification-log",type=Path)
     args = parser.parse_args()
     manifest = json.loads((args.source/"evidence_manifest.json").read_text())
     for name, expected in manifest.items():
@@ -28,7 +30,7 @@ def main():
         assert dict(Counter(str(r["status"]) for r in raw))==item["status_counts"]
         latency = sorted(r["latency_ms"] for r in raw)
         assert latency[math.ceil(.95*len(latency))-1]==item["p95_ms"]
-        assert not any(r["status"] not in (200,201,409,429,503) for r in raw)
+        assert all(r["error"] for r in raw if r["status"]==0), "Transport errors must be retained"
     expected = {"correctness","recommendation_cold_h20000","uniform","hot","read_only","mixed","idle_chat"}
     for version in ("phase1","phase2"):
         for run in (1,2,3):
@@ -39,6 +41,23 @@ def main():
             chat = json.loads((args.source/f"{version}-{run}-chat.json").read_text())
             assert chat["sent"]==chat["received"]==10 and not chat["errors"]
     args.destination.mkdir(parents=True,exist_ok=False)
+    if args.verification_log:
+        log = args.verification_log.read_text(encoding="utf-8",errors="replace")
+        gates = re.findall(r"\[INFO\] Results:\s*\n\[INFO\]\s*\n\[INFO\] Tests run: (\d+), "
+                           r"Failures: (\d+), Errors: (\d+), Skipped: (\d+)",log)
+        assert "BUILD SUCCESS" in log and len(gates)==2 and all(
+            int(n)==0 for gate in gates for n in gate[1:]), "Verification log must pass both gates"
+        (args.destination/"verification.json").write_text(json.dumps({"command":"mvn -B verify",
+            "unit_tests":int(gates[0][0]),"integration_tests":int(gates[1][0]),
+            "failures":0,"errors":0,"skipped":0},indent=2)+"\n")
+        with (args.destination/"verify.log.gz").open("wb") as output:
+            with gzip.GzipFile(fileobj=output,mode="wb",mtime=0) as compressed:
+                compressed.write(args.verification_log.read_bytes())
+    unexpected = [r for r in rows if r["status"] not in (200,201,409,429,503)]
+    (args.destination/"response_audit.json").write_text(json.dumps({
+        "unexpected_requests":len(unexpected),"details":unexpected,
+        "interpretation":"Data collection complete; unexpected responses require T26 review, not a passing performance gate"
+    },indent=2)+"\n")
     for path in args.source.iterdir():
         if path.suffix==".json" and path.name not in ("raw_requests.json","evidence_manifest.json"):
             shutil.copyfile(path,args.destination/path.name)

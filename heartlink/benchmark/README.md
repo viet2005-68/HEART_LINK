@@ -23,7 +23,8 @@ python benchmark/paired_final_benchmark.py `
   --psql 'C:\Program Files\PostgreSQL\17\bin\psql.exe' `
   --duration 30 --warmup 5 --repeats 3 --output target/t25-final-v2
 
-python benchmark/package_t25_evidence.py target/t25-final-v2 benchmark/results/t25-final
+python benchmark/package_t25_evidence.py target/t25-final-v2 benchmark/results/t25-final `
+  --verification-log target/t25-verify-final.log
 ```
 
 The output path must not already exist. Password authentication uses the caller's
