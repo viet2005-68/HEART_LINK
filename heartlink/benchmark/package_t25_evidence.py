@@ -14,6 +14,8 @@ import statistics
 
 def canonicalize(destination):
     """Use LF for Git text files so manifest hashes survive Windows/Linux checkout."""
+    (destination/".gitattributes").write_text(
+        "*.json text eol=lf\n*.csv text eol=lf\n*.gz binary\n.gitattributes text eol=lf\n",newline="\n")
     for path in destination.iterdir():
         if path.suffix in (".json", ".csv"):
             path.write_bytes(path.read_bytes().replace(b"\r\n",b"\n"))
