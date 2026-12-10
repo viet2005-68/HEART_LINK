@@ -2,6 +2,7 @@ package com.example.heartlink.chat;
 
 import com.example.heartlink.chat.dto.*;
 import com.example.heartlink.common.error.ApiException;
+import com.example.heartlink.common.observability.EventPublisherPort;
 import com.example.heartlink.entity.*;
 import com.example.heartlink.repository.*;
 import org.springframework.data.domain.PageRequest;
@@ -16,12 +17,15 @@ public class ChatService {
     private final MessageRepository messages;
     private final UserRepository users;
     private final Clock clock;
+    private final EventPublisherPort events;
 
-    public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users, Clock clock) {
+    public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users, Clock clock,
+                       EventPublisherPort events) {
         this.matches = matches;
         this.messages = messages;
         this.users = users;
         this.clock = clock;
+        this.events = events;
     }
 
     @Transactional
@@ -36,6 +40,7 @@ public class ChatService {
         var sender = match.getUserA().getId().equals(userId) ? match.getUserA() : match.getUserB();
         var message = messages.saveAndFlush(Message.builder().match(match).sender(sender)
                 .content(request.content()).createdAt(clock.instant()).build());
+        events.publish(new MessageCreated(matchId, message.getId(), match.getUserA().getId(), match.getUserB().getId()));
         return MessageResponse.from(message);
     }
 

@@ -360,6 +360,10 @@ paths:
     get:
       tags: [Notifications]
       summary: Subscribe to notification events using Server-Sent Events
+      description: >-
+        After commit, match.created carries {notification_id, match_id} and a notification SSE id.
+        For match participants, message.created carries {match_id, message_id} and omits the SSE id field.
+        Use GET /api/v1/matches/{matchId}/messages?after=<cursor> to recover chat messages.
       responses:
         '200':
           description: Best-effort event stream. The server can close a stream whose send queue fills. Use notification history after reconnecting.
