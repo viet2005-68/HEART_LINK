@@ -126,4 +126,15 @@ Fixture tạo ba tài khoản `alice`, `bob` và `outsider`, mỗi email có h�
 | Đọc chat | `before` trả tin cũ theo ID giảm dần. `after` trả tin mới theo ID tăng dần, kể cả khi phải đọc nhiều trang. |
 | Hủy match | `204`. Cả hai thành viên không còn thấy match trong danh sách active. Đọc tin cũ, đồng bộ qua `after` và gửi tin đều trả `404 MATCH_NOT_FOUND`. PostgreSQL vẫn giữ đúng ba tin nhắn và hai thông báo. |
 
-Trace lưu tại `target/t30a-http-trace.tsv` với vai trò, HTTP method, đường dẫn, status và mã lỗi. Lần chạy mới ghi lại file này. Trace không ghi JWT, mật khẩu hay nội dung tin nhắn. Bộ test dùng fixture này cho HTTP. Nghiệm thu SSE qua mạng thuộc T30-B.
+Trace lưu tại `target/t30a-http-trace.tsv` với vai trò, HTTP method, đường dẫn, status và mã lỗi. Lần chạy mới ghi lại file này. Trace không ghi JWT, mật khẩu hay nội dung tin nhắn.
+
+### T30-B — Nghiệm thu SSE qua mạng
+
+Chạy từ `heartlink/` với PostgreSQL test. Kịch bản `matchAndChatHintsAreScopedAndReconnectRecoversEachMessageOnce` mở ba kết nối thật trước khi tạo match. Nó đặt một frame kiểm tra thứ tự trong transaction, xác nhận `match.created` và `message.created` chỉ xuất hiện sau commit ở đúng hai thành viên. Kết nối của người ngoài chỉ nhận frame kiểm tra được gửi riêng cho họ.
+
+```powershell
+.\mvnw.cmd -B '-Dit.test=MessageCreatedStreamIT,NotificationStreamLifecycleIT,MatchChatHttpFlowIT' verify
+python -B -m unittest discover -s examples -p test_chat_sse_recovery.py
+```
+
+Sau khi JWT ngắn hạn hết hiệu lực, kết nối cũ kết thúc và mở lại bằng JWT cũ trả `401`. Trong lúc thiết bị offline, đối tác gửi ba tin. Kết nối mới dùng JWT mới rồi đọc bù qua hai trang REST `after`. Test phát lại các hint cũ và trùng qua SSE, xác nhận client không tải lại hoặc hiển thị trùng tin, rồi gửi thêm một tin mới để kiểm tra đồng bộ tiếp tục. Sau unmatch, API đọc/gửi trả `404` và luồng SSE không có hint từ lượt gửi bị từ chối.

@@ -1,6 +1,7 @@
 package com.example.heartlink.chat;
 
 import com.example.heartlink.chat.dto.SendMessageRequest;
+import com.example.heartlink.common.security.JwtProperties;
 import com.example.heartlink.common.security.JwtService;
 import com.example.heartlink.entity.User;
 import com.example.heartlink.notification.NotificationStream;
@@ -8,6 +9,8 @@ import com.example.heartlink.notification.UserEventStream;
 import com.example.heartlink.repository.UserRepository;
 import com.example.heartlink.swipe.SwipeService;
 import com.example.heartlink.swipe.dto.SwipeRequest;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,8 +40,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -57,6 +63,7 @@ class MessageCreatedStreamIT {
     @Autowired JdbcTemplate jdbc;
     @Autowired UserRepository users;
     @Autowired JwtService jwt;
+    @Autowired JwtProperties jwtProperties;
     @Autowired SwipeService swipes;
     @Autowired ChatService chat;
     @Autowired PlatformTransactionManager transactions;
@@ -74,8 +81,6 @@ class MessageCreatedStreamIT {
         a = user();
         b = user();
         outsider = user();
-        swipes.swipe(a, new SwipeRequest(b, "like"));
-        matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
         recording.deliveries.clear();
     }
 
@@ -91,6 +96,7 @@ class MessageCreatedStreamIT {
     @Test
     @Timeout(45)
     void publishesOnlyAfterCommitToBothParticipantsAndAllTheirDevices() throws Exception {
+        matchId = createMatch();
         try (var http = HttpClient.newHttpClient(); var readers = Executors.newCachedThreadPool();
              var first = connect(http, readers, a); var secondDevice = connect(http, readers, a);
              var partner = connect(http, readers, b); var observer = connect(http, readers, outsider)) {
@@ -130,6 +136,7 @@ class MessageCreatedStreamIT {
     @Test
     @Timeout(40)
     void reconnectUsesRestToDrainOfflinePagesAndUnmatchStillBlocksReads() throws Exception {
+        matchId = createMatch();
         long checkpoint = send(a, "seen before disconnect");
         try (var http = HttpClient.newHttpClient(); var readers = Executors.newCachedThreadPool()) {
             try (var initial = connect(http, readers, b)) {
@@ -166,13 +173,181 @@ class MessageCreatedStreamIT {
         }
     }
 
+    @Test
+    @Timeout(45)
+    void matchAndChatHintsAreScopedAndReconnectRecoversEachMessageOnce() throws Exception {
+        try (var http = HttpClient.newHttpClient(); var readers = Executors.newCachedThreadPool();
+             var alice = connect(http, readers, a); var observer = connect(http, readers, outsider)) {
+            var recovery = new ChatRecovery();
+            var transaction = new TransactionTemplate(transactions);
+            String expiringToken = shortToken(b);
+
+            try (var bob = connect(http, readers, expiringToken)) {
+                matchId = transaction.execute(status -> {
+                    long pending = createMatch();
+                    assertOnlyProbe(readers, a, alice);
+                    assertOnlyProbe(readers, b, bob);
+                    return pending;
+                });
+                long aliceNotification = assertMatchFrame(alice.next(readers));
+                long bobNotification = assertMatchFrame(bob.next(readers));
+                assertThat(aliceNotification).isNotEqualTo(bobNotification);
+
+                long online = transaction.execute(status -> {
+                    long pending = send(a, "online before expiry");
+                    assertOnlyProbe(readers, a, alice);
+                    assertOnlyProbe(readers, b, bob);
+                    return pending;
+                });
+                assertThat(messageHint(alice.next(readers))).isEqualTo(online);
+                recovery.onHint(http, bob.next(readers));
+                assertThat(recovery.rendered).containsExactly(online);
+                assertOnlyProbe(readers, outsider, observer);
+                readers.submit(() -> {
+                    for (String line; (line = bob.reader.readLine()) != null; ) {
+                        assertThat(line).isIn("", ":heartbeat");
+                    }
+                    return null;
+                }).get(12, TimeUnit.SECONDS);
+            }
+
+            var expired = request(expiringToken, "/api/v1/notifications/stream").GET().build();
+            assertThat(http.send(expired, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
+            var offline = new ArrayList<Long>();
+            for (int i = 0; i < 3; i++) {
+                long id = postMessage(http, "offline " + i);
+                offline.add(id);
+                assertThat(messageHint(alice.next(readers))).isEqualTo(id);
+            }
+
+            try (var reconnected = connect(http, readers, b)) {
+                recovery.catchUp(http);
+                assertThat(recovery.rendered.subList(1, recovery.rendered.size())).containsExactlyElementsOf(offline);
+                int reads = recovery.reads;
+                for (long id : List.of(offline.getLast(), offline.getFirst(), offline.getLast())) {
+                    stream.publish(b, "message.created", null, Map.of("match_id", matchId, "message_id", id));
+                    recovery.onHint(http, reconnected.next(readers));
+                }
+                assertThat(recovery.reads).isEqualTo(reads);
+                assertThat(recovery.rendered).doesNotHaveDuplicates();
+
+                long next = postMessage(http, "online after reconnect");
+                recovery.onHint(http, reconnected.next(readers));
+                assertThat(recovery.rendered).hasSize(5).endsWith(next).doesNotHaveDuplicates();
+                assertThat(messageHint(alice.next(readers))).isEqualTo(next);
+                assertOnlyProbe(readers, outsider, observer);
+
+                var cancelled = request(a, "/api/v1/matches/" + matchId).DELETE().build();
+                assertThat(http.send(cancelled, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(204);
+                var denied = get(http, b, "?after=" + recovery.cursor);
+                assertThat(denied.statusCode()).isEqualTo(404);
+                assertThat(json.readTree(denied.body()).path("error").path("code").asText()).isEqualTo("MATCH_NOT_FOUND");
+                var sendDenied = http.send(messageRequest("too late"), HttpResponse.BodyHandlers.discarding());
+                assertThat(sendDenied.statusCode()).isEqualTo(404);
+                assertOnlyProbe(readers, a, alice);
+                assertOnlyProbe(readers, b, reconnected);
+                assertOnlyProbe(readers, outsider, observer);
+            }
+        }
+    }
+
+    private void assertOnlyProbe(ExecutorService readers, long user, SseConnection connection) {
+        // A frame queued after the operation makes the absence of prior events observable without sleeping.
+        stream.publish(user, "acceptance.probe", null, "sentinel");
+        try {
+            assertThat(connection.next(readers)).isEqualTo("event:acceptance.probe\ndata:sentinel\n");
+        } catch (Exception exception) {
+            throw new AssertionError("Could not read the SSE ordering probe", exception);
+        }
+    }
+
+    private long assertMatchFrame(String frame) {
+        var data = data(frame, "match.created");
+        assertThat(data.path("match_id").asLong()).isEqualTo(matchId);
+        long id = data.path("notification_id").asLong();
+        assertThat(id).isPositive();
+        assertThat(frame).contains("id:" + id + "\n");
+        return id;
+    }
+
+    private long messageHint(String frame) {
+        var data = data(frame, "message.created");
+        assertThat(data.path("match_id").asLong()).isEqualTo(matchId);
+        assertThat(data.size()).isEqualTo(2);
+        assertThat(frame.lines().toList()).noneMatch(line -> line.startsWith("id:"));
+        long id = data.path("message_id").asLong();
+        assertThat(id).isPositive();
+        return id;
+    }
+
+    private JsonNode data(String frame, String name) {
+        assertThat(frame.lines().toList()).contains("event:" + name);
+        return json.readTree(frame.lines().filter(line -> line.startsWith("data:"))
+                .findFirst().orElseThrow().substring("data:".length()));
+    }
+
+    private HttpRequest messageRequest(String content) {
+        return request(a, "/api/v1/matches/" + matchId + "/messages").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("content", content)))).build();
+    }
+
+    private long postMessage(HttpClient http, String content) throws Exception {
+        var response = http.send(messageRequest(content), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(201);
+        return json.readTree(response.body()).path("id").asLong();
+    }
+
+    private long createMatch() {
+        swipes.swipe(a, new SwipeRequest(b, "like"));
+        return swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
+    }
+
+    private String shortToken(long user) {
+        var key = Keys.hmacShaKeyFor(jwtProperties.secret().getBytes(StandardCharsets.UTF_8));
+        return Jwts.builder().subject(Long.toString(user)).expiration(Date.from(Instant.now().plusSeconds(8)))
+                .signWith(key).compact();
+    }
+
+    private final class ChatRecovery {
+        private final List<Long> rendered = new ArrayList<>();
+        private long cursor;
+        private int reads;
+
+        private void onHint(HttpClient http, String frame) throws Exception {
+            if (messageHint(frame) > cursor) {
+                catchUp(http);
+            }
+        }
+
+        private void catchUp(HttpClient http) throws Exception {
+            JsonNode page;
+            do {
+                var response = get(http, b, "?after=" + cursor + "&limit=2");
+                reads++;
+                assertThat(response.statusCode()).isEqualTo(200);
+                page = json.readTree(response.body());
+                for (var message : page.path("items")) {
+                    long id = message.path("id").asLong();
+                    assertThat(id).isGreaterThan(cursor);
+                    rendered.add(id);
+                    cursor = id;
+                }
+                assertThat(page.path("next_after").asLong()).isEqualTo(cursor);
+            } while (page.path("has_more").asBoolean());
+        }
+    }
+
     private HttpResponse<String> get(HttpClient http, long user, String query) throws Exception {
         return http.send(request(user, "/api/v1/matches/" + matchId + "/messages" + query).GET().build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     private SseConnection connect(HttpClient http, ExecutorService readers, long user) throws Exception {
-        var request = request(user, "/api/v1/notifications/stream").header("Accept", "text/event-stream").GET().build();
+        return connect(http, readers, jwt.issue(user));
+    }
+
+    private SseConnection connect(HttpClient http, ExecutorService readers, String token) throws Exception {
+        var request = request(token, "/api/v1/notifications/stream").header("Accept", "text/event-stream").GET().build();
         var response = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream()).get(6, TimeUnit.SECONDS);
         var connection = new SseConnection(response.body());
         try {
@@ -186,8 +361,12 @@ class MessageCreatedStreamIT {
     }
 
     private HttpRequest.Builder request(long user, String path) {
+        return request(jwt.issue(user), path);
+    }
+
+    private HttpRequest.Builder request(String token, String path) {
         return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                .header("Authorization", "Bearer " + jwt.issue(user)).timeout(Duration.ofSeconds(5));
+                .header("Authorization", "Bearer " + token).timeout(Duration.ofSeconds(5));
     }
 
     private long send(long user, String content) {
