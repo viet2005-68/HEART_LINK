@@ -107,3 +107,23 @@ docker compose -f docker-compose.test.yml down
 `verify` chạy cả unit tests và các PostgreSQL integration tests. Xem [testing.md](testing.md) để biết lệnh chạy riêng và vị trí report.
 
 Các ca chat kiểm tra JWT, nội dung và phân trang, lưu tin hai chiều, chặn người ngoài/cursor chéo match, và giữ dữ liệu nhưng chặn truy cập sau unmatch.
+
+### T30-A — Trace nghiệm thu HTTP
+
+Chạy từ `heartlink/` với PostgreSQL test ở cổng `55432` theo [hướng dẫn kiểm thử](testing.md). Test khởi động server trên cổng ngẫu nhiên và gọi API qua HTTP.
+
+```powershell
+.\mvnw.cmd -B '-Dit.test=MatchChatHttpFlowIT' verify
+```
+
+Fixture tạo ba tài khoản `alice`, `bob` và `outsider`, mỗi email có hậu tố ngẫu nhiên `@example.test`. Alice và Bob dùng `like` hai chiều, với các key `t30a-alice-like` và `t30a-bob-like`. Test gửi lần lượt `Hello Bob`, `Hello Alice` và `See you soon` cho match vừa tạo. ID trả về từ API được dùng cho các bước tiếp theo.
+
+| Bước | Kết quả cần thấy |
+|---|---|
+| Đăng ký, login và gợi ý | `201`, `200` và `200`. Alice thấy Bob trong gợi ý, các hồ sơ trả về không chứa email hoặc hash mật khẩu. |
+| Hai lượt like và thử lại bằng cùng key | `201`. Lượt like thứ hai tạo match. Gửi lại trả cùng phản hồi. Hai người thấy cùng match và mỗi người có một thông báo riêng. |
+| Người ngoài | Danh sách match và thông báo rỗng. Đọc, gửi tin hoặc hủy match của Alice và Bob trả `403 MATCH_FORBIDDEN`. |
+| Đọc chat | `before` trả tin cũ theo ID giảm dần. `after` trả tin mới theo ID tăng dần, kể cả khi phải đọc nhiều trang. |
+| Hủy match | `204`. Cả hai thành viên không còn thấy match trong danh sách active. Đọc tin cũ, đồng bộ qua `after` và gửi tin đều trả `404 MATCH_NOT_FOUND`. PostgreSQL vẫn giữ đúng ba tin nhắn và hai thông báo. |
+
+Trace lưu tại `target/t30a-http-trace.tsv` với vai trò, HTTP method, đường dẫn, status và mã lỗi. Lần chạy mới ghi lại file này. Trace không ghi JWT, mật khẩu hay nội dung tin nhắn. Bộ test dùng fixture này cho HTTP. Nghiệm thu SSE qua mạng thuộc T30-B.
