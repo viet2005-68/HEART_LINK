@@ -40,9 +40,7 @@ public class UserController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Profile returned",
                     content = @Content(schema = @Schema(implementation = UserProfileResponse.class))),
-            @ApiResponse(responseCode = "401", description = "Missing or invalid access token",
-                    content = @Content),
-            @ApiResponse(responseCode = "404", description = "User not found",
+            @ApiResponse(responseCode = "401", description = "Missing or invalid access token, or user no longer exists",
                     content = @Content)
     })
     public UserProfileResponse getMyProfile(
@@ -61,9 +59,7 @@ public class UserController {
                     content = @Content(schema = @Schema(implementation = UserProfileResponse.class))),
             @ApiResponse(responseCode = "400", description = "Validation error (no changes, blank/too-long fields)",
                     content = @Content),
-            @ApiResponse(responseCode = "401", description = "Missing or invalid access token",
-                    content = @Content),
-            @ApiResponse(responseCode = "404", description = "User not found",
+            @ApiResponse(responseCode = "401", description = "Missing or invalid access token, or user no longer exists",
                     content = @Content)
     })
     public UserProfileResponse updateMyProfile(
