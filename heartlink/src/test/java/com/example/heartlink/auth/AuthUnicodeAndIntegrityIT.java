@@ -1,5 +1,6 @@
 package com.example.heartlink.auth;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,6 +10,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
+import org.yaml.snakeyaml.Yaml;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -17,23 +20,31 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * T05 full-stack HTTP + PostgreSQL 16 integration tests:
+ * T05 and T29 full-stack HTTP + PostgreSQL integration tests:
  *  - Multi-byte Unicode 72/73+ UTF-8 byte boundary over real Tomcat + PostgreSQL.
  *  - Legacy seed.sql BCrypt account login compatibility.
  *  - Real PostgreSQL uq_users_email unique constraint -> 409 EMAIL_TAKEN.
  *  - Real PostgreSQL non-email CHECK constraint -> 500 Internal Server Error (never EMAIL_TAKEN, never leaking secrets).
  */
 @ActiveProfiles("test")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.datasource.hikari.maximum-pool-size=4")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class AuthUnicodeAndIntegrityIT {
 
     private static final String ADMIN_URL = "jdbc:postgresql://127.0.0.1:55432/postgres";
@@ -63,6 +74,11 @@ class AuthUnicodeAndIntegrityIT {
     @Autowired ObjectMapper objectMapper;
 
     final HttpClient http = HttpClient.newHttpClient();
+
+    @AfterEach
+    void closeHttp() {
+        http.close();
+    }
 
     @BeforeEach
     void cleanTables() {
@@ -186,14 +202,197 @@ class AuthUnicodeAndIntegrityIT {
         }
     }
 
+    @Test
+    void profileAndLogoutFollowTheHttpContract() throws Exception {
+        String email = "profile@example.com";
+        var created = register(email, "Original", "old bio");
+        assertThat(created.statusCode()).isEqualTo(201);
+        var login = login(email);
+        assertThat(login.statusCode()).isEqualTo(200);
+        JsonNode tokens = objectMapper.readTree(login.body());
+        String access = tokens.path("access_token").asText();
+        String refresh = tokens.path("refresh_token").asText();
+        assertThat(tokens.path("token_type").asText()).isEqualTo("bearer");
+        assertThat(tokens.path("expires_in").asLong()).isPositive();
+        assertThat(refresh).isNotBlank();
+
+        assertError(profile("GET", null, null), 401, "UNAUTHENTICATED");
+        assertProfile(profile("GET", access, null), email, "Original", "old bio");
+        assertProfile(profile("PATCH", access, "{\"name\":\" Updated \"}"), email, "Updated", "old bio");
+        assertProfile(profile("PATCH", access, "{\"name\":null,\"bio\":null}"), email, "Updated", null);
+        assertError(profile("PATCH", access, "{}"), 400, "NO_FIELDS_TO_UPDATE");
+        assertError(profile("PATCH", access, "{\"name\":\"   \"}"), 400, "VALIDATION_ERROR");
+        assertError(profile("PATCH", access, objectMapper.writeValueAsString(Map.of("bio", "x".repeat(501)))),
+                400, "VALIDATION_ERROR");
+        assertProfile(profile("GET", access, null), email, "Updated", null);
+
+        for (String token : List.of(refresh, refresh, "unknown-token")) {
+            var logout = tokenRequest("logout", token);
+            assertThat(logout.statusCode()).isEqualTo(204);
+            assertThat(logout.body()).isEmpty();
+        }
+        assertError(tokenRequest("refresh", refresh), 401, "INVALID_REFRESH_TOKEN");
+        assertProfile(profile("GET", access, null), email, "Updated", null);
+
+        jdbc.update("delete from refresh_tokens");
+        jdbc.update("delete from users where email = ?", email);
+        assertError(profile("GET", access, null), 401, "USER_NOT_FOUND");
+        assertError(profile("PATCH", access, "{\"bio\":null}"), 401, "USER_NOT_FOUND");
+    }
+
+    @Test
+    void concurrentRegistrationReachesTheUniqueConstraintAndCreatesOneNormalizedAccount() throws Exception {
+        String email = "race@example.com";
+        var responses = raceWhileBlocked("lock table users in share mode",
+                () -> register("  RACE@example.com  ", "First", "fixture"),
+                () -> register(email, "Second", "fixture"));
+        assertThat(responses).extracting(HttpResponse::statusCode).containsExactlyInAnyOrder(201, 409);
+        assertError(responses.stream().filter(response -> response.statusCode() == 409).findFirst().orElseThrow(),
+                409, "EMAIL_TAKEN");
+        assertThat(jdbc.queryForList("select email from users", String.class)).containsExactly(email);
+        assertThat(login(email).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void concurrentRefreshRotatesOnlyOnceAndRejectsReplayedAndExpiredTokens() throws Exception {
+        String email = "rotation@example.com";
+        assertThat(register(email, "Rotation", "fixture").statusCode()).isEqualTo(201);
+        var login = login(email);
+        assertThat(login.statusCode()).isEqualTo(200);
+        String original = objectMapper.readTree(login.body()).path("refresh_token").asText();
+        assertThat(original).isNotBlank();
+
+        var responses = raceWhileBlocked("select id from refresh_tokens for update",
+                () -> tokenRequest("refresh", original), () -> tokenRequest("refresh", original));
+        assertThat(responses).extracting(HttpResponse::statusCode).containsExactlyInAnyOrder(200, 401);
+        assertError(responses.stream().filter(response -> response.statusCode() == 401).findFirst().orElseThrow(),
+                401, "INVALID_REFRESH_TOKEN");
+        var rotated = objectMapper.readTree(responses.stream().filter(response -> response.statusCode() == 200)
+                .findFirst().orElseThrow().body());
+        String replacement = rotated.path("refresh_token").asText();
+        assertThat(replacement).isNotBlank().isNotEqualTo(original);
+        assertProfile(profile("GET", rotated.path("access_token").asText(), null), email, "Rotation", "fixture");
+        assertThat(jdbc.queryForObject("select count(*) from refresh_tokens", Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select count(*) from refresh_tokens where revoked_at is null", Long.class))
+                .isEqualTo(1);
+        assertError(tokenRequest("refresh", original), 401, "INVALID_REFRESH_TOKEN");
+        assertThat(jdbc.update("update refresh_tokens set expires_at = now() - interval '1 second' where revoked_at is null"))
+                .isEqualTo(1);
+        assertError(tokenRequest("refresh", replacement), 401, "INVALID_REFRESH_TOKEN");
+        assertThat(jdbc.queryForObject("select count(*) from refresh_tokens", Long.class)).isEqualTo(2);
+    }
+
+    @Test
+    void observedHttpValidationIsAdvertisedInOpenApi() throws Exception {
+        assertError(postJson("/api/v1/auth/login", Map.of()), 400, "VALIDATION_ERROR");
+        assertError(postJson("/api/v1/auth/refresh", Map.of()), 400, "VALIDATION_ERROR");
+        assertError(postJson("/api/v1/auth/logout", Map.of()), 400, "VALIDATION_ERROR");
+        JsonNode contract;
+        try (var reader = Files.newBufferedReader(Path.of("openapi.yaml"))) {
+            contract = objectMapper.valueToTree(new Yaml().load(reader));
+        }
+        JsonNode paths = contract.path("paths");
+        for (String route : List.of("login", "register", "refresh", "logout")) {
+            assertThat(paths.path("/api/v1/auth/" + route).path("post").path("responses").path("400")
+                    .path("$ref").asText()).isEqualTo("#/components/responses/BadRequest");
+        }
+        for (String method : List.of("get", "patch")) {
+            JsonNode responses = paths.path("/api/v1/users/me").path(method).path("responses");
+            assertThat(responses.has("401")).isTrue();
+            assertThat(responses.has("404")).isFalse();
+        }
+        assertThat(contract.at("/components/schemas/TokenResponse/required").toString())
+                .isEqualTo("[\"access_token\",\"token_type\",\"expires_in\",\"refresh_token\"]");
+        assertThat(contract.at("/components/schemas/UserProfile/properties/bio/nullable").asBoolean()).isTrue();
+        assertThat(contract.at("/components/schemas/UserProfile/properties/created_at/format").asText()).isEqualTo("date-time");
+    }
+
+    private List<HttpResponse<String>> raceWhileBlocked(String lockSql,
+            java.util.concurrent.Callable<HttpResponse<String>> first,
+            java.util.concurrent.Callable<HttpResponse<String>> second) throws Exception {
+        try (var workers = Executors.newFixedThreadPool(2);
+             Connection lock = DriverManager.getConnection(IT_DB_URL, DB_USER, DB_PASS);
+             Statement statement = lock.createStatement()) {
+            lock.setAutoCommit(false);
+            statement.execute(lockSql);
+            var firstResponse = workers.submit(first);
+            var secondResponse = workers.submit(second);
+            try {
+                // Check actual database waiters so a precheck-only run cannot pass as a race.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                int blocked;
+                do {
+                    blocked = jdbc.queryForObject("""
+                            select count(*) from pg_stat_activity
+                            where datname = current_database() and wait_event_type = 'Lock'
+                            """, Integer.class);
+                    if (blocked == 2) {
+                        break;
+                    }
+                    Thread.sleep(20);
+                } while (System.nanoTime() < deadline);
+                assertThat(blocked).as("both HTTP requests reached a database write lock").isEqualTo(2);
+            } finally {
+                lock.rollback();
+            }
+            return List.of(firstResponse.get(5, TimeUnit.SECONDS), secondResponse.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private void assertProfile(HttpResponse<String> response, String email, String name, String bio) {
+        assertThat(response.statusCode()).isEqualTo(200);
+        var profile = objectMapper.readTree(response.body());
+        assertThat(profile.path("id").asLong()).isPositive();
+        assertThat(profile.path("email").asText()).isEqualTo(email);
+        assertThat(profile.path("name").asText()).isEqualTo(name);
+        if (bio == null) {
+            assertThat(profile.path("bio").isNull()).isTrue();
+        } else {
+            assertThat(profile.path("bio").asText()).isEqualTo(bio);
+        }
+        assertThat(java.time.Instant.parse(profile.path("created_at").asText())).isNotNull();
+        assertThat(profile.has("password_hash")).isFalse();
+    }
+
+    private void assertError(HttpResponse<String> response, int status, String code) throws Exception {
+        assertThat(response.statusCode()).isEqualTo(status);
+        assertThat(errorCode(response)).isEqualTo(code);
+        assertThat(objectMapper.readTree(response.body()).path("error").path("message").asText()).isNotBlank();
+    }
+
+    private HttpResponse<String> register(String email, String name, String bio) throws Exception {
+        return postJson("/api/v1/auth/register", Map.of("email", email, "password", "fixture-password", "name", name, "bio", bio));
+    }
+
+    private HttpResponse<String> login(String email) throws Exception {
+        return postJson("/api/v1/auth/login", Map.of("email", email, "password", "fixture-password"));
+    }
+
+    private HttpResponse<String> tokenRequest(String action, String token) throws Exception {
+        return postJson("/api/v1/auth/" + action, Map.of("refresh_token", token));
+    }
+
+    private HttpResponse<String> profile(String method, String access, String body) throws Exception {
+        return request(method, "/api/v1/users/me", access, body);
+    }
+
     private HttpResponse<String> postJson(String path, Map<String, Object> body) throws Exception {
-        String json = objectMapper.writeValueAsString(body);
-        HttpRequest req = HttpRequest.newBuilder()
+        return request("POST", path, null, objectMapper.writeValueAsString(body));
+    }
+
+    private HttpResponse<String> request(String method, String path, String access, String body) throws Exception {
+        var request = HttpRequest.newBuilder()
                 .uri(URI.create("http://127.0.0.1:" + port + path))
-                .header("Content-Type", "application/json; charset=UTF-8")
-                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
-                .build();
-        return http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                .timeout(Duration.ofSeconds(15));
+        if (access != null) {
+            request.header("Authorization", "Bearer " + access);
+        }
+        if (body != null) {
+            request.header("Content-Type", "application/json; charset=UTF-8");
+        }
+        return http.send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     private String errorCode(HttpResponse<String> resp) throws Exception {
