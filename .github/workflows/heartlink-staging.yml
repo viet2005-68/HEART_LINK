@@ -1,0 +1,53 @@
+name: Heartlink staging candidate
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/heartlink-tests.yml
+
+  staging-smoke:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: heartlink
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the candidate from source
+        run: |
+          mkdir -p target/t31-staging
+          docker build --pull --progress plain --tag "heartlink:$GITHUB_SHA" \
+            --build-arg "IMAGE_REVISION=$GITHUB_SHA" . > target/t31-staging/build.log 2>&1
+      - name: Verify the candidate on isolated staging
+        run: python3 scripts/staging_smoke.py --image "heartlink:$GITHUB_SHA" --output target/t31-staging
+      - name: Store staging evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heartlink-staging-${{ github.sha }}
+          path: |
+            heartlink/target/t31-staging/build.log
+            heartlink/target/t31-staging/smoke.json
+          if-no-files-found: error
+      - name: Export the verified image
+        run: |
+          docker save "heartlink:$GITHUB_SHA" | gzip > target/t31-staging/heartlink-image.tar.gz
+          cd target/t31-staging
+          sha256sum heartlink-image.tar.gz > heartlink-image.tar.gz.sha256
+      - name: Store the verified image
+        uses: actions/upload-artifact@v4
+        with:
+          name: heartlink-image-${{ github.sha }}
+          path: |
+            heartlink/target/t31-staging/heartlink-image.tar.gz
+            heartlink/target/t31-staging/heartlink-image.tar.gz.sha256
+          if-no-files-found: error

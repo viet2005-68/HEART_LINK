@@ -26,6 +26,22 @@ Reports are written to `target/surefire-reports` for unit tests and
 docker compose -f docker-compose.test.yml down
 ```
 
+## T31 staging candidate
+
+From a fresh checkout, run the Java 21 test gate against the test database above. From `heartlink/`, build the candidate and run the staging smoke test with Docker Compose and Python 3.9 or later.
+
+```powershell
+$revision = git rev-parse HEAD
+docker build --pull --build-arg "IMAGE_REVISION=$revision" --tag "heartlink:$revision" .
+python scripts/staging_smoke.py --image "heartlink:$revision" --output target/t31-staging
+```
+
+The Dockerfile builds the JAR from source in a pinned Maven stage. The runtime stage uses Java 21 as a non-root user. Staging uses a randomly named Compose project, a fresh PostgreSQL volume, file-mounted credentials and a dynamically assigned loopback API port. PostgreSQL and Actuator have no host port. The smoke command cleans up its own project and volume.
+
+The smoke checks missing JWT startup failure, readiness after Flyway and schema validation, and register/login/recommendation/match/chat over HTTP. It stops its PostgreSQL instance to verify readiness returns `503`, restarts it to verify `200`, and checks startup fails while a required index is renamed. The index is restored before the final readiness check. Readiness checks database availability during runtime. Schema drift is validated at startup.
+
+`target/t31-staging/smoke.json` records the source revision, local image content ID, platform, HTTP checks and staging results without credential values. The `Heartlink staging candidate` workflow runs the same image smoke after the test gate on manual dispatch or a `v*` tag. It stores the smoke report and exports the verified image with an archive SHA-256. The image stays in the job artifacts. An image loaded from that archive can be compared with the `image_id` in `smoke.json`.
+
 ## Internal observability
 
 Actuator health and metrics run on the separate management listener, defaulting to

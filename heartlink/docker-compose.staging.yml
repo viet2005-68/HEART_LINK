@@ -1,0 +1,45 @@
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    environment:
+      POSTGRES_DB: heartlink_staging
+      POSTGRES_USER: heartlink_staging
+      POSTGRES_PASSWORD_FILE: /run/secrets/DB_PASSWORD
+    secrets: [DB_PASSWORD]
+    volumes:
+      - staging_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, heartlink_staging, -d, heartlink_staging]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  app:
+    image: ${HEARTLINK_STAGING_IMAGE:?Set the locally built staging image}
+    pull_policy: never
+    environment:
+      SPRING_PROFILES_ACTIVE: staging
+      SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+      DB_URL: jdbc:postgresql://postgres:5432/heartlink_staging?connectTimeout=3&socketTimeout=5
+      DB_USERNAME: heartlink_staging
+    secrets: [DB_PASSWORD, JWT_SECRET]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1::8080'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:9091/actuator/health/readiness']
+      interval: 3s
+      timeout: 4s
+      retries: 5
+      start_period: 45s
+
+secrets:
+  DB_PASSWORD:
+    file: ${HEARTLINK_STAGING_DB_PASSWORD_FILE:?Set the staging DB password file}
+  JWT_SECRET:
+    file: ${HEARTLINK_STAGING_JWT_SECRET_FILE:?Set the staging JWT secret file}
+
+volumes:
+  staging_data:
